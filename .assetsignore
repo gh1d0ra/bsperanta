@@ -3,3 +3,10 @@ scripts/
 src/
 wrangler.toml
 node_modules/
+README.md
+package.json
+package-lock.json
+test/
+docs/
+.github/
+.dev.vars

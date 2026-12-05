@@ -1,3 +1,4 @@
 node_modules/
 d1/
 .wrangler/
+.dev.vars

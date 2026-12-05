@@ -1,0 +1,13 @@
+{
+  "name": "bsperanta",
+  "private": true,
+  "description": "Website and worship-song manager for Biserica Speranța, on Cloudflare Workers + D1.",
+  "scripts": {
+    "test": "node --test \"test/**/*.test.mjs\"",
+    "dev": "npx wrangler dev",
+    "deploy": "npx wrangler deploy"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

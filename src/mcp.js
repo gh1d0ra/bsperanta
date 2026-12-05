@@ -12,6 +12,21 @@ const SUNDAY_TYPE = "obste";
 const SUNDAY_TARGET = 5;
 const DEFAULT_SERVICE_NAME = "Duminică";
 
+// First Sunday of the month (communion): the songs should be about Jesus's
+// suffering and our salvation through His sacrifice. A song counts when it is
+// tagged (SONGS.sacrificeTheme = 1). Untagged songs are guessed from these
+// words: each one found in the lyrics scores 1, in the title 2. A score of 2
+// or more is "likely", 1 is "maybe" (often a passing mention), until someone
+// tags the song.
+const SACRIFICE_RULE = "the songs should be about Jesus's suffering and our salvation through His sacrifice";
+const SACRIFICE_WORDS = [
+  "cruc", "răstign", "rastign", "jertf", "golgot", "calvar", "sânge", "sange",
+  "patimi", "cuie", "spini", "rănil", "ranil", "mielul",
+];
+const SACRIFICE_HINT_SQL = `(${SACRIFICE_WORDS.map(
+  (w) => `(LOWER(s.songContent) LIKE '%${w}%') + 2 * (LOWER(s.songName) LIKE '%${w}%')`
+).join(" + ")})`;
+
 // ---------- dates (all YYYY-MM-DD in the church's timezone) ----------
 
 function today() {
@@ -36,6 +51,10 @@ function lastSunday(from = today()) {
   return addDays(from, -weekday(from));
 }
 
+function isFirstSunday(date) {
+  return weekday(date) === 0 && Number(date.slice(8, 10)) <= 7;
+}
+
 function checkDate(date) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date || "")) throw new ToolError(`Invalid date "${date}", expected YYYY-MM-DD.`);
   return date;
@@ -49,6 +68,7 @@ class ToolError extends Error {}
 const SONG_SELECT = `
   SELECT s.songId, s.songName, s.songType, s.baseKey, s.songIsActive,
          s.snoozedUntil, IFNULL(s.recommendDisabled, 0) AS recommendDisabled,
+         s.sacrificeTheme, ${SACRIFICE_HINT_SQL} AS sacrificeHint,
          m.sangCount, m.lastSang,
          EXISTS (SELECT 1 FROM SONG_CHORDS_NEW c
                  WHERE c.songId = s.songId AND TRIM(IFNULL(c.chords, '')) <> '') AS hasChords
@@ -66,10 +86,29 @@ function flags(song, forDate) {
   return out;
 }
 
+// "yes" (tagged), "likely" / "maybe" (untagged, guessed from the words) or "no".
+function sacrificeStatus(song) {
+  if (song.sacrificeTheme === 1) return "yes";
+  if (song.sacrificeTheme === 0) return "no";
+  return song.sacrificeHint >= 2 ? "likely" : song.sacrificeHint === 1 ? "maybe" : "no";
+}
+
+const UNCONFIRMED_FLAG = {
+  likely: "✝? likely about the sacrifice, by its words (not confirmed)",
+  maybe: "✝?? one passing mention of the cross/blood/sacrifice — check",
+};
+
+function themeFlag(song) {
+  const st = sacrificeStatus(song);
+  return st === "yes" ? "✝ sacrifice theme" : st === "no" ? "⚠ NOT ABOUT THE SACRIFICE" : UNCONFIRMED_FLAG[st];
+}
+
 function songLine(song, forDate, prefix = "-") {
   const key = song.baseKey ? ` [${song.baseKey}]` : "";
   const sung = song.lastSang ? `last sung ${song.lastSang}, ${song.sangCount}×` : "never sung";
   const f = flags(song, forDate);
+  if (forDate && isFirstSunday(forDate)) f.push(themeFlag(song));
+  else if (song.sacrificeTheme === 1) f.push("✝");
   return `${prefix} #${song.songId} ${song.songName}${key} (${song.songType}; ${sung})${f.length ? "  " + f.join("  ") : ""}`;
 }
 
@@ -92,8 +131,16 @@ async function serviceSongs(env, serviceId) {
   return results;
 }
 
-async function candidates(env, date, { limit = 15, type = SUNDAY_TYPE, includeSnoozed = false, includeDisabled = false } = {}) {
+async function candidates(
+  env,
+  date,
+  { limit = 15, type = SUNDAY_TYPE, includeSnoozed = false, includeDisabled = false, sacrificeOnly = false } = {}
+) {
   // Songs already planned for this or any later service are not suggested again.
+  // sacrificeOnly: tagged songs first, then untagged songs whose lyrics match.
+  const theme = sacrificeOnly
+    ? `AND (s.sacrificeTheme = 1 OR (s.sacrificeTheme IS NULL AND ${SACRIFICE_HINT_SQL} > 0))`
+    : "";
   const { results } = await env.DB.prepare(
     `${SONG_SELECT}
      WHERE s.songIsActive = 1 AND s.songType = ?
@@ -101,7 +148,8 @@ async function candidates(env, date, { limit = 15, type = SUNDAY_TYPE, includeSn
        AND (? = 1 OR s.snoozedUntil IS NULL OR s.snoozedUntil <= ?)
        AND s.songId NOT IN (SELECT ss.songId FROM SERVICE_SONGS ss JOIN SERVICES sv ON sv.serviceId = ss.serviceId
                             WHERE sv.serviceDate >= ?)
-     ORDER BY m.lastSang IS NULL, m.lastSang, s.songName
+       ${theme}
+     ORDER BY ${sacrificeOnly ? `IFNULL(s.sacrificeTheme, 0) DESC, MIN(${SACRIFICE_HINT_SQL}, 2) DESC,` : ""} m.lastSang IS NULL, m.lastSang, s.songName
      LIMIT ?`
   )
     .bind(type, includeDisabled ? 1 : 0, includeSnoozed ? 1 : 0, date, today(), limit)
@@ -122,6 +170,19 @@ function planSummary(date, service, songs) {
   );
   const warn = songs.filter((s) => flags(s, date).some((f) => f.startsWith("⚠")));
   if (warn.length) lines.push(`⚠ ${warn.length} selected song(s) are missing a base key or chords — fix them before Sunday.`);
+  if (isFirstSunday(date)) {
+    const onTheme = songs.filter((s) => s.songType === SUNDAY_TYPE && sacrificeStatus(s) !== "no");
+    const likely = onTheme.filter((s) => sacrificeStatus(s) !== "yes").length;
+    const off = songs.filter((s) => sacrificeStatus(s) === "no").length;
+    lines.push("");
+    lines.push(`✝ First Sunday of the month: ${SACRIFICE_RULE}.`);
+    lines.push(
+      `${onTheme.length >= SUNDAY_TARGET ? "✓" : "⚠"} ${onTheme.length}/${SUNDAY_TARGET} "${SUNDAY_TYPE}" songs on that theme` +
+        (likely ? ` (${likely} only guessed from their words, not confirmed)` : "") +
+        "."
+    );
+    if (off) lines.push(`⚠ ${off} selected song(s) are not about the sacrifice.`);
+  }
   return lines.join("\n");
 }
 
@@ -146,7 +207,7 @@ const TOOLS = [
   {
     name: "suggest_sunday_songs",
     description:
-      `Suggest "${SUNDAY_TYPE}" songs for a Sunday: active songs, least recently sung first, leaving out snoozed and disabled songs and songs already planned for an upcoming service. Shows how many are still needed to reach ${SUNDAY_TARGET}. Each song is flagged if it is missing a base key or chords. Does not change anything.`,
+      `Suggest "${SUNDAY_TYPE}" songs for a Sunday: active songs, least recently sung first, leaving out snoozed and disabled songs and songs already planned for an upcoming service. Shows how many are still needed to reach ${SUNDAY_TARGET}. Each song is flagged if it is missing a base key or chords. On the first Sunday of the month only songs about Jesus's suffering and our salvation through His sacrifice are suggested: confirmed ones first, then ones whose lyrics mention the cross or the sacrifice (not confirmed). Does not change anything.`,
     inputSchema: {
       type: "object",
       properties: {
@@ -155,23 +216,34 @@ const TOOLS = [
         type: { type: "string", description: `Song type to suggest (default "${SUNDAY_TYPE}").` },
         include_snoozed: { type: "boolean", description: "Also list snoozed songs." },
         include_disabled: { type: "boolean", description: "Also list songs disabled for suggestions (only when the user asks)." },
+        any_theme: { type: "boolean", description: "On a first Sunday, also suggest songs not about the sacrifice (only when the user asks)." },
       },
     },
     annotations: { readOnlyHint: true },
-    async run(env, { date, limit, type, include_snoozed, include_disabled }) {
+    async run(env, { date, limit, type, include_snoozed, include_disabled, any_theme }) {
       date = checkDate(date || nextSunday());
       const service = await findService(env, date);
       const planned = service ? await serviceSongs(env, service.serviceId) : [];
-      const have = planned.filter((s) => s.songType === SUNDAY_TYPE).length;
+      const first = isFirstSunday(date);
+      const sacrificeOnly = first && !any_theme;
+      // On a first Sunday, songs off the theme do not count toward the 5.
+      const have = planned.filter((s) => s.songType === SUNDAY_TYPE && (!first || sacrificeStatus(s) !== "no")).length;
       const list = await candidates(env, date, {
         limit: Math.min(Math.max(parseInt(limit, 10) || 15, 1), 100),
         type: type || SUNDAY_TYPE,
         includeSnoozed: !!include_snoozed,
         includeDisabled: !!include_disabled,
+        sacrificeOnly,
       });
-      const head = `Sunday ${date}: ${have}/${SUNDAY_TARGET} "${SUNDAY_TYPE}" songs planned${have < SUNDAY_TARGET ? `, ${SUNDAY_TARGET - have} more needed` : ""}.`;
-      return [head, "", "Candidates (least recently sung first):", ...list.map((s) => songLine(s, date))].join("\n") +
-        (list.length ? "" : "\n(none)");
+      const what = first ? `"${SUNDAY_TYPE}" songs about the sacrifice` : `"${SUNDAY_TYPE}" songs`;
+      const head = [
+        `Sunday ${date}: ${have}/${SUNDAY_TARGET} ${what} planned${have < SUNDAY_TARGET ? `, ${SUNDAY_TARGET - have} more needed` : ""}.`,
+        ...(first ? [`✝ First Sunday of the month: ${SACRIFICE_RULE}.`] : []),
+      ];
+      const title = sacrificeOnly
+        ? "Candidates (confirmed sacrifice songs first, then likely, then maybe; least recently sung first within each):"
+        : "Candidates (least recently sung first):";
+      return [...head, "", title, ...list.map((s) => songLine(s, date))].join("\n") + (list.length ? "" : "\n(none)");
     },
   },
   {
@@ -184,18 +256,25 @@ const TOOLS = [
         query: { type: "string", description: "Part of the song name. Empty lists every song of the type." },
         type: { type: "string", description: "Only this song type, e.g. obste." },
         missing_only: { type: "boolean", description: "Only songs missing a base key or chords." },
+        sacrifice_only: {
+          type: "boolean",
+          description: "Only songs about the sacrifice: marked yes, or not marked and their lyrics mention the cross or the sacrifice.",
+        },
       },
     },
     annotations: { readOnlyHint: true },
-    async run(env, { query, type, missing_only }) {
+    async run(env, { query, type, missing_only, sacrifice_only }) {
       const where = ["s.songName LIKE ?"];
       const binds = [`%${(query || "").trim()}%`];
       if (type) (where.push("s.songType = ?"), binds.push(type));
       const { results } = await env.DB.prepare(`${SONG_SELECT} WHERE ${where.join(" AND ")} ORDER BY s.songName LIMIT 200`)
         .bind(...binds)
         .all();
-      const list = missing_only ? results.filter((s) => flags(s).some((f) => f.startsWith("⚠"))) : results;
-      return list.length ? `${list.length} song(s):\n` + list.map((s) => songLine(s)).join("\n") : "No songs found.";
+      let list = missing_only ? results.filter((s) => flags(s).some((f) => f.startsWith("⚠"))) : results;
+      if (sacrifice_only) list = list.filter((s) => sacrificeStatus(s) !== "no");
+      const line = (s) =>
+        songLine(s) + (sacrifice_only && UNCONFIRMED_FLAG[sacrificeStatus(s)] ? "  " + UNCONFIRMED_FLAG[sacrificeStatus(s)] : "");
+      return list.length ? `${list.length} song(s):\n` + list.map(line).join("\n") : "No songs found.";
     },
   },
   {
@@ -311,6 +390,27 @@ const TOOLS = [
     },
   },
   {
+    name: "set_song_sacrifice_theme",
+    description:
+      "Mark whether a song is about Jesus's suffering and our salvation through His sacrifice (the first-Sunday-of-the-month theme): yes, no, or unset to go back to guessing from the lyrics.",
+    inputSchema: {
+      type: "object",
+      properties: { song_id: songIdProp, value: { type: "string", enum: ["yes", "no", "unset"] } },
+      required: ["song_id", "value"],
+    },
+    async run(env, { song_id, value }) {
+      const v = { yes: 1, no: 0, unset: null }[value];
+      if (v === undefined) throw new ToolError('value must be "yes", "no" or "unset".');
+      const song = await getSong(env, song_id);
+      await env.DB.prepare("UPDATE SONGS SET sacrificeTheme = ? WHERE songId = ?").bind(v, song_id).run();
+      return {
+        yes: `"${song.songName}" is marked as a song about the sacrifice.`,
+        no: `"${song.songName}" is marked as not about the sacrifice.`,
+        unset: `"${song.songName}" is no longer marked; its lyrics decide again.`,
+      }[value];
+    },
+  },
+  {
     name: "list_snoozed_and_disabled",
     description: "List every snoozed song (with the date it comes back) and every song disabled for suggestions.",
     inputSchema: { type: "object", properties: {} },
@@ -411,13 +511,13 @@ const PROMPTS = [
     name: "saturday_review",
     description: "Saturday: review tomorrow's song list.",
     text: () =>
-      `It is Saturday. Show me the plan for Sunday ${nextSunday()} with get_sunday_plan. Point out anything missing: fewer than ${SUNDAY_TARGET} "${SUNDAY_TYPE}" songs, or songs missing a base key or chords. If songs are needed, run suggest_sunday_songs and propose enough to reach ${SUNDAY_TARGET}, but add nothing until I confirm.`,
+      `It is Saturday. Show me the plan for Sunday ${nextSunday()} with get_sunday_plan. Point out anything missing: fewer than ${SUNDAY_TARGET} "${SUNDAY_TYPE}" songs, or songs missing a base key or chords.${isFirstSunday(nextSunday()) ? ` It is the first Sunday of the month: ${SACRIFICE_RULE}; point out songs that are not.` : ""} If songs are needed, run suggest_sunday_songs and propose enough to reach ${SUNDAY_TARGET}, but add nothing until I confirm.`,
   },
   {
     name: "plan_sunday",
     description: "Plan the songs for the next Sunday.",
     text: () =>
-      `Help me plan Sunday ${nextSunday()}. Show the current plan, then suggest "${SUNDAY_TYPE}" songs to reach ${SUNDAY_TARGET}, flagging any missing a base key or chords. Add only the ones I pick.`,
+      `Help me plan Sunday ${nextSunday()}. Show the current plan, then suggest "${SUNDAY_TYPE}" songs to reach ${SUNDAY_TARGET}, flagging any missing a base key or chords.${isFirstSunday(nextSunday()) ? ` It is the first Sunday of the month: ${SACRIFICE_RULE}.` : ""} Add only the ones I pick.`,
   },
 ];
 
@@ -436,7 +536,7 @@ async function dispatch(env, msg) {
         capabilities: { tools: {}, prompts: {} },
         serverInfo: SERVER_INFO,
         instructions:
-          `Plans the Sunday songs of Biserica Speranța. Every Sunday needs ${SUNDAY_TARGET} "${SUNDAY_TYPE}" songs. Always point out songs missing a base key or chords. Dates are in ${TIMEZONE}; today is ${today()}.`,
+          `Plans the Sunday songs of Biserica Speranța. Every Sunday needs ${SUNDAY_TARGET} "${SUNDAY_TYPE}" songs. Always point out songs missing a base key or chords. On the first Sunday of each month ${SACRIFICE_RULE}; point out songs that are not. Dates are in ${TIMEZONE}; today is ${today()}.`,
       });
     }
     case "ping":

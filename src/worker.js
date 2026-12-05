@@ -236,6 +236,11 @@ async function ensureSongColumns(env) {
   if (!has("recommendDisabled")) {
     await env.DB.prepare("ALTER TABLE SONGS ADD COLUMN recommendDisabled INTEGER NOT NULL DEFAULT 0").run();
   }
+  // First-Sunday theme (Jesus's suffering and our salvation through His
+  // sacrifice): 1 = about it, 0 = not, NULL = not decided (lyrics are guessed).
+  if (!has("sacrificeTheme")) {
+    await env.DB.prepare("ALTER TABLE SONGS ADD COLUMN sacrificeTheme INTEGER").run();
+  }
   songColumnsReady = true;
 }
 

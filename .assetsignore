@@ -3,3 +3,4 @@ scripts/
 src/
 wrangler.toml
 node_modules/
+.wrangler/

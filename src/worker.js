@@ -1,3 +1,5 @@
+import { handleMcp } from "./mcp.js";
+
 const SESSION_COOKIE = "session";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
 
@@ -221,8 +223,18 @@ let songColumnsReady = false;
 async function ensureSongColumns(env) {
   if (songColumnsReady) return;
   const { results } = await env.DB.prepare("PRAGMA table_info(SONGS)").all();
-  if (!results.some((c) => c.name === "baseKey")) {
+  const has = (name) => results.some((c) => c.name === name);
+  if (!has("baseKey")) {
     await env.DB.prepare("ALTER TABLE SONGS ADD COLUMN baseKey TEXT").run();
+  }
+  // Sunday planning (used by the MCP server): a song is left out of Sunday
+  // suggestions until snoozedUntil (YYYY-MM-DD), or for good while
+  // recommendDisabled = 1. Neither hides the song anywhere else.
+  if (!has("snoozedUntil")) {
+    await env.DB.prepare("ALTER TABLE SONGS ADD COLUMN snoozedUntil TEXT").run();
+  }
+  if (!has("recommendDisabled")) {
+    await env.DB.prepare("ALTER TABLE SONGS ADD COLUMN recommendDisabled INTEGER NOT NULL DEFAULT 0").run();
   }
   songColumnsReady = true;
 }
@@ -581,6 +593,13 @@ async function handleApi(request, env, url) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === "/mcp" || url.pathname.startsWith("/mcp/")) {
+      try {
+        return await handleMcp(request, env, url, { ensureSongColumns, ensureServiceTables });
+      } catch (err) {
+        return json({ jsonrpc: "2.0", id: null, error: { code: -32603, message: err.message } }, 500);
+      }
+    }
     if (url.pathname.startsWith("/api/")) {
       try {
         return await handleApi(request, env, url);

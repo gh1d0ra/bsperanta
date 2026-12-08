@@ -58,6 +58,32 @@
   }
   .keyBar b { color: var(--sp-chord); font-family: 'Courier New', Courier, monospace; font-size: 1.2rem; }
 
+  #selectedList .notesDot { font-size: 0.8em; margin-left: 0.35em; opacity: 0.8; }
+
+  /* Verses and comments for the song in this service */
+  #serviceNotes { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin-bottom: 1.25rem; }
+  #serviceNotes:empty { display: none; }
+  .note {
+    position: relative; padding: 0.75rem 1rem; margin-bottom: 0.6rem;
+    border-radius: var(--bs-border-radius-lg); border-left: 4px solid var(--sp-navy);
+    background: color-mix(in srgb, var(--sp-navy) 6%, var(--sp-surface));
+  }
+  .note.comment { border-left-color: var(--sp-gold); background: var(--sp-gold-soft); }
+  .note .noteRef { font-weight: 700; color: var(--sp-navy); margin-bottom: 0.2rem; }
+  [data-bs-theme="dark"] .note .noteRef { color: var(--sp-text); }
+  .note .noteLabel { font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--sp-muted); margin-bottom: 0.2rem; }
+  .note .noteText { white-space: pre-wrap; font-size: 1.1rem; line-height: 1.45; }
+  .note.verse .noteText { font-style: italic; }
+  .note .noteTools { position: absolute; top: 0.4rem; right: 0.4rem; display: flex; gap: 4px; }
+  .note .noteTools button {
+    width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--sp-border);
+    background: var(--sp-surface); color: var(--sp-muted); padding: 0; line-height: 1; touch-action: manipulation;
+  }
+  .note .noteTools button:hover { color: var(--sp-text); border-color: var(--sp-text); }
+  .note.hasTools { padding-right: 5.5rem; }
+  .notesAdd { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  .notesAdd .btn { min-height: 40px; }
+
   /* Song */
   .songCard { margin-top: 1rem; padding: 1.5rem 1.75rem; }
   #songView { font-family: 'Courier New', Courier, monospace; font-weight: bold; font-size: 20px; line-height: 1.5; }
@@ -131,6 +157,7 @@
   </div>
   <div id="keyBar" class="keyBar" style="display:none"></div>
   <div class="sp-card songCard">
+    <div id="serviceNotes"></div>
     <div id="songView"></div>
   </div>
 </main>
@@ -171,6 +198,24 @@
       <div id="newServiceError" class="text-danger mt-2"></div>
     </div>
     <div class="modal-footer"><button class="btn btn-primary" onclick="saveNewService()">Create</button></div>
+  </div></div>
+</div>
+
+<!-- Verse / Comment Modal (for the current song in the current service) -->
+<div class="modal fade" id="noteModal" tabindex="-1">
+  <div class="modal-dialog"><div class="modal-content">
+    <div class="modal-header"><h5 class="modal-title" id="noteModalTitle">Verset</h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+    <div class="modal-body">
+      <p class="text-muted small mb-3" id="noteModalScope"></p>
+      <div id="noteRefWrap">
+        <label class="form-label" for="noteRef">Referința</label>
+        <input class="form-control mb-3" id="noteRef" placeholder="ex. Luca 2:7" maxlength="100">
+      </div>
+      <label class="form-label" for="noteText" id="noteTextLabel">Text</label>
+      <textarea class="form-control" id="noteText" rows="6" maxlength="4000"></textarea>
+      <div id="noteError" class="text-danger mt-2"></div>
+    </div>
+    <div class="modal-footer"><button class="btn btn-primary" onclick="saveNote()">Save</button></div>
   </div></div>
 </div>
 
@@ -295,6 +340,7 @@ function renderAuthArea() {
   $("newSongBtn").style.display = showAdmin ? "inline-block" : "none";
   if (typeof selectedSongs !== "undefined") renderSelected();
   if (typeof renderListControls !== "undefined") renderListControls();
+  if (typeof serviceNotes !== "undefined") renderNotes();
 }
 
 async function refreshMe() {
@@ -490,7 +536,7 @@ function offlineKey(list) { return `versuriOffline:${list}`; }
 function saveOfflineList() {
   const full = selectedSongs.map((s) => songCache[s.songId]).filter(Boolean);
   try {
-    localStorage.setItem(offlineKey(currentList), JSON.stringify({ songs: selectedSongs, full, savedAt: Date.now() }));
+    localStorage.setItem(offlineKey(currentList), JSON.stringify({ songs: selectedSongs, full, notes: serviceNotes, savedAt: Date.now() }));
   } catch (e) { /* storage full: in-memory cache still works */ }
 }
 
@@ -499,6 +545,7 @@ function loadOfflineList() {
     const saved = JSON.parse(localStorage.getItem(offlineKey(currentList)) || "null");
     if (!saved) return false;
     selectedSongs = saved.songs;
+    serviceNotes = saved.notes || [];
     saved.full.forEach((s) => (songCache[s.songId] = s));
     return saved.savedAt;
   } catch (e) { return false; }
@@ -525,9 +572,14 @@ async function removeFromList(songId) {
 
 async function loadSelected() {
   try {
-    const [list, full] = await Promise.all([api(listSongsUrl()), api(listUrl("/full"))]);
+    const [list, full, notes] = await Promise.all([
+      api(listSongsUrl()),
+      api(listUrl("/full")),
+      currentList ? api(listUrl("/notes")) : Promise.resolve([]),
+    ]);
     full.forEach((s) => (songCache[s.songId] = s));
     selectedSongs = list;
+    serviceNotes = notes;
     offlineMode = false;
     saveOfflineList();
     setOfflineStatus(list.length ? `✓ ${list.length} songs ready offline` : "", false);
@@ -538,10 +590,110 @@ async function loadSelected() {
       setOfflineStatus(`Offline – saved copy from ${new Date(savedAt).toLocaleString("ro-RO")}`, true);
     } else {
       selectedSongs = [];
+      serviceNotes = [];
       setOfflineStatus("Offline – this list was not saved on this device", true);
     }
   }
   renderSelected();
+  renderNotes();
+}
+
+// ---- Verses and comments ----
+// They belong to a song *in a service*: the same song on another Sunday has
+// its own. Shown above the lyrics while that service's list is open.
+let serviceNotes = [];
+let editingNote = null; // { noteId } when editing, { kind } when adding
+
+function notesFor(songId) { return serviceNotes.filter((n) => n.songId === songId); }
+
+function songInCurrentService() {
+  return !!(currentList && currentSong && selectedSongs.some((s) => s.songId === currentSong.songId));
+}
+
+function renderNotes() {
+  const box = $("serviceNotes");
+  if (!songInCurrentService()) { box.innerHTML = ""; return; }
+  const isAdmin = me.loggedIn && me.permission && me.permission.includes("admin");
+  const notes = notesFor(currentSong.songId);
+  const html = notes.map((n) => {
+    const tools = isAdmin
+      ? `<div class="noteTools">
+           <button type="button" title="Edit" aria-label="Edit" onclick="openNoteModal({ noteId: ${n.noteId} })">✏️</button>
+           <button type="button" title="Delete" aria-label="Delete" onclick="deleteNote(${n.noteId})">×</button>
+         </div>`
+      : "";
+    const head = n.kind === "verse"
+      ? (n.reference ? `<div class="noteRef">📖 ${escapeHtml(n.reference)}</div>` : `<div class="noteLabel">📖 Verset</div>`)
+      : `<div class="noteLabel">💬 Comentariu</div>`;
+    const text = n.content ? `<div class="noteText">${escapeHtml(n.content)}</div>` : "";
+    return `<div class="note ${n.kind}${isAdmin ? " hasTools" : ""}">${tools}${head}${text}</div>`;
+  });
+  if (isAdmin && !offlineMode) {
+    html.push(`<div class="notesAdd">
+      <button class="btn btn-soft btn-sm" onclick="openNoteModal({ kind: 'verse' })">+ Verset</button>
+      <button class="btn btn-soft btn-sm" onclick="openNoteModal({ kind: 'comment' })">+ Comentariu</button>
+    </div>`);
+  }
+  box.innerHTML = html.join("");
+}
+
+function openNoteModal(target) {
+  if (!songInCurrentService()) return;
+  editingNote = target;
+  const note = target.noteId ? serviceNotes.find((n) => n.noteId === target.noteId) : null;
+  const kind = note ? note.kind : target.kind;
+  const verse = kind === "verse";
+  $("noteModalTitle").textContent = `${note ? "Editează" : "Adaugă"} ${verse ? "verset" : "comentariu"}`;
+  $("noteModalScope").textContent = `Pentru „${currentSong.songName}” în ${currentListName()} (doar acest program).`;
+  $("noteRefWrap").style.display = verse ? "block" : "none";
+  $("noteTextLabel").textContent = verse ? "Textul versetului" : "Comentariu";
+  $("noteRef").value = note ? note.reference : "";
+  $("noteText").value = note ? note.content : "";
+  $("noteError").textContent = "";
+  editingNote.kind = kind;
+  modal("noteModal").show();
+}
+
+async function saveNote() {
+  if (!editingNote || !songInCurrentService()) return;
+  const body = { reference: $("noteRef").value, content: $("noteText").value };
+  try {
+    if (editingNote.noteId) {
+      await api(listUrl(`/notes/${editingNote.noteId}`), { method: "PUT", body: JSON.stringify(body) });
+    } else {
+      await api(listUrl("/notes"), {
+        method: "POST",
+        body: JSON.stringify({ ...body, songId: currentSong.songId, kind: editingNote.kind }),
+      });
+    }
+  } catch (e) {
+    $("noteError").textContent = e.message;
+    return;
+  }
+  modal("noteModal").hide();
+  await reloadNotes();
+}
+
+async function deleteNote(noteId) {
+  const note = serviceNotes.find((n) => n.noteId === noteId);
+  if (!note) return;
+  const what = note.kind === "verse" ? `the verse${note.reference ? ` "${note.reference}"` : ""}` : "this comment";
+  if (!confirm(`Delete ${what}?`)) return;
+  try {
+    await api(listUrl(`/notes/${noteId}`), { method: "DELETE" });
+  } catch (e) {
+    alert(`Could not delete: ${e.message}`);
+    return;
+  }
+  await reloadNotes();
+}
+
+async function reloadNotes() {
+  if (!currentList) return;
+  serviceNotes = await api(listUrl("/notes"));
+  saveOfflineList();
+  renderSelected();
+  renderNotes();
 }
 
 function renderSelected() {
@@ -559,7 +711,9 @@ function renderSelected() {
     const handle = isAdmin ? `<span class="dragHandle" title="Drag to reorder">⠿</span>` : "";
     const remove = isAdmin ? `<button type="button" class="removeBtn" title="Remove from list" aria-label="Remove ${escapeHtml(s.songName)}" onclick="removeFromList(${s.songId})">×</button>` : "";
     const cur = currentSong && currentSong.songId === s.songId ? " class=\"current\"" : "";
-    li.innerHTML = `${handle}<a href="#"${cur} onclick="loadSong(${s.songId});return false;">${s.songName}</a>${remove}`;
+    const nNotes = currentList ? notesFor(s.songId).length : 0;
+    const dot = nNotes ? `<span class="notesDot" title="${nNotes} verset(e)/comentariu(i)">📖</span>` : "";
+    li.innerHTML = `${handle}<a href="#"${cur} onclick="loadSong(${s.songId});return false;">${s.songName}${dot}</a>${remove}`;
     if (isAdmin) {
       const handleEl = li.querySelector(".dragHandle");
       handleEl.addEventListener("pointerdown", (e) => {
@@ -645,6 +799,7 @@ function renderKeyBar() {
 function renderSong() {
   renderKeyBar();
   renderSelected();
+  renderNotes();
   const steps = transposeBy[currentSong.songId] || 0;
   const chordMap = {};
   currentSong.chords.forEach((c) => (chordMap[`${c.stanzaNumber}-${c.lineNumber}`] = c.chords));

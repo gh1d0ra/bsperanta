@@ -1,4 +1,5 @@
 import { handleMcp } from "./mcp.js";
+import { NOTE_KINDS, cleanNote, insertNote, serviceNotes } from "./notes.js";
 
 const SESSION_COOKIE = "session";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
@@ -198,6 +199,21 @@ async function ensureServiceTables(env) {
          PRIMARY KEY (serviceId, songId)
        )`
     ),
+    // Bible verses and comments shown above a song, for one service only: the
+    // same song on another Sunday has its own (or none).
+    env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS SERVICE_NOTES (
+         noteId INTEGER PRIMARY KEY AUTOINCREMENT,
+         serviceId INTEGER NOT NULL,
+         songId INTEGER NOT NULL,
+         kind TEXT NOT NULL CHECK (kind IN ('verse', 'comment')),
+         reference TEXT NOT NULL DEFAULT '',
+         content TEXT NOT NULL DEFAULT '',
+         noteOrder INTEGER NOT NULL,
+         createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+       )`
+    ),
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS SERVICE_NOTES_BY_SERVICE ON SERVICE_NOTES (serviceId, songId)"),
   ]);
   serviceTablesReady = true;
 }
@@ -295,6 +311,9 @@ async function handleServicesApi(request, env, url) {
     return json({ ok: true, serviceId: row.serviceId });
   }
 
+  const notesMatch = pathname.match(/^\/api\/services\/(\d+)\/notes(?:\/(\d+))?$/);
+  if (notesMatch) return handleServiceNotes(request, env, parseInt(notesMatch[1], 10), notesMatch[2] ? parseInt(notesMatch[2], 10) : null);
+
   const m = pathname.match(/^\/api\/services\/(\d+)(?:\/(songs|reorder|export|full)(?:\/(\d+))?)?$/);
   if (!m) return json({ error: "Not found" }, 404);
   const serviceId = parseInt(m[1], 10);
@@ -307,6 +326,7 @@ async function handleServicesApi(request, env, url) {
   if (!sub && method === "DELETE") {
     if (!(await requireAdmin(request, env))) return json({ error: "Unauthorized" }, 401);
     await env.DB.batch([
+      env.DB.prepare("DELETE FROM SERVICE_NOTES WHERE serviceId = ?").bind(serviceId),
       env.DB.prepare("DELETE FROM SERVICE_SONGS WHERE serviceId = ?").bind(serviceId),
       env.DB.prepare("DELETE FROM SERVICES WHERE serviceId = ?").bind(serviceId),
     ]);
@@ -352,7 +372,10 @@ async function handleServicesApi(request, env, url) {
   }
 
   if (sub === "songs" && songId && method === "DELETE") {
-    await env.DB.prepare("DELETE FROM SERVICE_SONGS WHERE serviceId = ? AND songId = ?").bind(serviceId, songId).run();
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM SERVICE_NOTES WHERE serviceId = ? AND songId = ?").bind(serviceId, songId),
+      env.DB.prepare("DELETE FROM SERVICE_SONGS WHERE serviceId = ? AND songId = ?").bind(serviceId, songId),
+    ]);
     return json({ ok: true });
   }
 
@@ -363,6 +386,50 @@ async function handleServicesApi(request, env, url) {
         env.DB.prepare("UPDATE SERVICE_SONGS SET songOrder = ? WHERE serviceId = ? AND songId = ?").bind(i + 1, serviceId, id)
       )
     );
+    return json({ ok: true });
+  }
+
+  return json({ error: "Not found" }, 404);
+}
+
+// /api/services/:id/notes       GET (everyone), POST {songId, kind, reference, content}
+// /api/services/:id/notes/:note PUT {reference, content}, DELETE
+async function handleServiceNotes(request, env, serviceId, noteId) {
+  const method = request.method;
+  const service = await env.DB.prepare("SELECT serviceId FROM SERVICES WHERE serviceId = ?").bind(serviceId).first();
+  if (!service) return json({ error: "Service not found" }, 404);
+
+  if (!noteId && method === "GET") return json(await serviceNotes(env, serviceId));
+
+  if (!(await requireAdmin(request, env))) return json({ error: "Unauthorized" }, 401);
+  const body = method === "DELETE" ? {} : await request.json();
+
+  if (!noteId && method === "POST") {
+    const songId = parseInt(body.songId, 10);
+    if (!NOTE_KINDS.includes(body.kind)) return json({ error: "kind must be verse or comment" }, 400);
+    const onList = await env.DB.prepare("SELECT 1 FROM SERVICE_SONGS WHERE serviceId = ? AND songId = ?").bind(serviceId, songId).first();
+    if (!onList) return json({ error: "That song is not in this service" }, 400);
+    const note = cleanNote(body.kind, body.reference, body.content);
+    if (typeof note === "string") return json({ error: note }, 400);
+    return json({ ok: true, noteId: await insertNote(env, serviceId, songId, body.kind, note.reference, note.content) });
+  }
+
+  const existing = noteId
+    ? await env.DB.prepare("SELECT * FROM SERVICE_NOTES WHERE noteId = ? AND serviceId = ?").bind(noteId, serviceId).first()
+    : null;
+  if (!existing) return json({ error: "Not found" }, 404);
+
+  if (method === "PUT") {
+    const note = cleanNote(existing.kind, body.reference, body.content);
+    if (typeof note === "string") return json({ error: note }, 400);
+    await env.DB.prepare("UPDATE SERVICE_NOTES SET reference = ?, content = ? WHERE noteId = ?")
+      .bind(note.reference, note.content, noteId)
+      .run();
+    return json({ ok: true });
+  }
+
+  if (method === "DELETE") {
+    await env.DB.prepare("DELETE FROM SERVICE_NOTES WHERE noteId = ?").bind(noteId).run();
     return json({ ok: true });
   }
 
@@ -476,7 +543,10 @@ async function handleApi(request, env, url) {
       env.DB.prepare("DELETE FROM SONGS WHERE songId = ?").bind(songId),
     ]);
     await ensureServiceTables(env);
-    await env.DB.prepare("DELETE FROM SERVICE_SONGS WHERE songId = ?").bind(songId).run();
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM SERVICE_NOTES WHERE songId = ?").bind(songId),
+      env.DB.prepare("DELETE FROM SERVICE_SONGS WHERE songId = ?").bind(songId),
+    ]);
     return json({ ok: true });
   }
 

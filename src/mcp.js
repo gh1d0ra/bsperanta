@@ -5,12 +5,15 @@
 // "Authorization: Bearer <token>" or as the last path segment (/mcp/<token>)
 // for clients that cannot send headers.
 
-const SERVER_INFO = { name: "bsperanta-songs", version: "1.0.0" };
+import { NOTE_KINDS, cleanNote, insertNote, serviceNotes } from "./notes.js";
+
+const SERVER_INFO = { name: "bsperanta-songs", version: "1.1.0" };
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const TIMEZONE = "America/New_York";
 const SUNDAY_TYPE = "obste";
 const SUNDAY_TARGET = 5;
 const DEFAULT_SERVICE_NAME = "Duminică";
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 // First Sunday of the month (communion): the songs should be about Jesus's
 // suffering and our salvation through His sacrifice. A song counts when it is
@@ -53,6 +56,13 @@ function lastSunday(from = today()) {
 
 function isFirstSunday(date) {
   return weekday(date) === 0 && Number(date.slice(8, 10)) <= 7;
+}
+
+// Name for a service the MCP creates: Christmas Day on Dec 25, "Duminică" on
+// a Sunday, otherwise the weekday.
+function defaultServiceName(date) {
+  if (date.slice(5) === "12-25") return "Christmas Day";
+  return weekday(date) === 0 ? DEFAULT_SERVICE_NAME : WEEKDAYS[weekday(date)];
 }
 
 function checkDate(date) {
@@ -157,11 +167,21 @@ async function candidates(
   return results;
 }
 
-function planSummary(date, service, songs) {
-  const lines = [`Sunday ${date}${service ? ` — service #${service.serviceId} "${service.serviceName}"` : " — no service created yet"}`];
+function noteLine(n) {
+  const text = n.content.length > 120 ? n.content.slice(0, 117) + "…" : n.content;
+  return n.kind === "verse"
+    ? `   📖 note ${n.noteId}: ${n.reference || "(verse)"}${text ? ` — ${text.replace(/\s+/g, " ")}` : ""}`
+    : `   💬 note ${n.noteId}: ${text.replace(/\s+/g, " ")}`;
+}
+
+function planSummary(date, service, songs, notes = []) {
+  const lines = [`${WEEKDAYS[weekday(date)]} ${date}${service ? ` — service #${service.serviceId} "${service.serviceName}"` : " — no service created yet"}`];
   const obste = songs.filter((s) => s.songType === SUNDAY_TYPE).length;
   if (!songs.length) lines.push("(no songs selected)");
-  songs.forEach((s, i) => lines.push(songLine(s, date, `${i + 1}.`)));
+  songs.forEach((s, i) => {
+    lines.push(songLine(s, date, `${i + 1}.`));
+    notes.filter((n) => n.songId === s.songId).forEach((n) => lines.push(noteLine(n)));
+  });
   lines.push("");
   lines.push(
     obste >= SUNDAY_TARGET
@@ -195,13 +215,89 @@ const TOOLS = [
   {
     name: "get_sunday_plan",
     description:
-      `Show the songs planned for a Sunday, in order, with warnings for songs missing a base key or chords, and whether the rule of ${SUNDAY_TARGET} "${SUNDAY_TYPE}" songs is met.`,
+      `Show the songs planned for a Sunday, in order, with the Bible verses and comments added to each song for that Sunday, warnings for songs missing a base key or chords, and whether the rule of ${SUNDAY_TARGET} "${SUNDAY_TYPE}" songs is met.`,
     inputSchema: { type: "object", properties: { date: dateProp("The Sunday") } },
     annotations: { readOnlyHint: true },
     async run(env, { date }) {
       date = checkDate(date || nextSunday());
       const service = await findService(env, date);
-      return planSummary(date, service, service ? await serviceSongs(env, service.serviceId) : []);
+      if (!service) return planSummary(date, null, []);
+      return planSummary(date, service, await serviceSongs(env, service.serviceId), await serviceNotes(env, service.serviceId));
+    },
+  },
+  {
+    name: "add_song_notes",
+    description:
+      "Add Bible verses and/or comments to a song for one Sunday only (the same song on another Sunday keeps its own). They show above the song's lyrics on the website while that Sunday's list is open, in the order given, after any already there. The song must be on that Sunday's list. A verse has a reference (e.g. \"Luca 2:7\") and its text; a comment has only text.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        song_id: songIdProp,
+        date: dateProp("The Sunday"),
+        notes: {
+          type: "array",
+          minItems: 1,
+          items: {
+            type: "object",
+            properties: {
+              kind: { type: "string", enum: NOTE_KINDS },
+              reference: { type: "string", description: "For a verse: book chapter:verse, e.g. \"Ioan 3:16\"." },
+              text: { type: "string", description: "The verse's text, or the comment." },
+            },
+            required: ["kind"],
+          },
+        },
+      },
+      required: ["song_id", "notes"],
+    },
+    async run(env, { song_id, date, notes }) {
+      date = checkDate(date || nextSunday());
+      const service = await findService(env, date);
+      if (!service) throw new ToolError(`There is no service on ${date}.`);
+      const songs = await serviceSongs(env, service.serviceId);
+      if (!songs.some((s) => s.songId === song_id)) throw new ToolError(`Song #${song_id} is not on the list for ${date}.`);
+      if (!Array.isArray(notes) || !notes.length) throw new ToolError("notes must be a non-empty list.");
+      const clean = notes.map((n, i) => {
+        if (!NOTE_KINDS.includes(n?.kind)) throw new ToolError(`Note ${i + 1}: kind must be "verse" or "comment".`);
+        const c = cleanNote(n.kind, n.reference, n.text);
+        if (typeof c === "string") throw new ToolError(`Note ${i + 1}: ${c}`);
+        return { kind: n.kind, ...c };
+      });
+      for (const n of clean) await insertNote(env, service.serviceId, song_id, n.kind, n.reference, n.content);
+      return `Added ${clean.length} note(s).\n\n` + planSummary(date, service, songs, await serviceNotes(env, service.serviceId));
+    },
+  },
+  {
+    name: "edit_song_note",
+    description: "Change the reference or text of a verse or comment (by the note id shown in get_sunday_plan).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        note_id: { type: "integer" },
+        reference: { type: "string", description: "New reference (verses only). Omit to keep it." },
+        text: { type: "string", description: "New text. Omit to keep it." },
+      },
+      required: ["note_id"],
+    },
+    async run(env, { note_id, reference, text }) {
+      const note = await env.DB.prepare("SELECT * FROM SERVICE_NOTES WHERE noteId = ?").bind(note_id).first();
+      if (!note) throw new ToolError(`No note ${note_id}.`);
+      const c = cleanNote(note.kind, reference ?? note.reference, text ?? note.content);
+      if (typeof c === "string") throw new ToolError(c);
+      await env.DB.prepare("UPDATE SERVICE_NOTES SET reference = ?, content = ? WHERE noteId = ?").bind(c.reference, c.content, note_id).run();
+      return `Updated note ${note_id}.\n${noteLine({ ...note, ...c })}`;
+    },
+  },
+  {
+    name: "remove_song_note",
+    description: "Delete a verse or comment (by the note id shown in get_sunday_plan).",
+    inputSchema: { type: "object", properties: { note_id: { type: "integer" } }, required: ["note_id"] },
+    annotations: { destructiveHint: true },
+    async run(env, { note_id }) {
+      const note = await env.DB.prepare("SELECT * FROM SERVICE_NOTES WHERE noteId = ?").bind(note_id).first();
+      if (!note) throw new ToolError(`No note ${note_id}.`);
+      await env.DB.prepare("DELETE FROM SERVICE_NOTES WHERE noteId = ?").bind(note_id).run();
+      return `Deleted note ${note_id}.\n${noteLine(note)}`;
     },
   },
   {
@@ -296,7 +392,7 @@ const TOOLS = [
       let service = await findService(env, date);
       if (!service) {
         service = await env.DB.prepare("INSERT INTO SERVICES (serviceDate, serviceName) VALUES (?, ?) RETURNING *")
-          .bind(date, DEFAULT_SERVICE_NAME)
+          .bind(date, defaultServiceName(date))
           .first();
       }
       for (const id of song_ids) {
@@ -319,8 +415,12 @@ const TOOLS = [
       date = checkDate(date || nextSunday());
       const service = await findService(env, date);
       if (!service) throw new ToolError(`There is no service on ${date}.`);
-      await env.DB.prepare("DELETE FROM SERVICE_SONGS WHERE serviceId = ? AND songId = ?").bind(service.serviceId, song_id).run();
-      return "Removed.\n\n" + planSummary(date, service, await serviceSongs(env, service.serviceId));
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM SERVICE_NOTES WHERE serviceId = ? AND songId = ?").bind(service.serviceId, song_id),
+        env.DB.prepare("DELETE FROM SERVICE_SONGS WHERE serviceId = ? AND songId = ?").bind(service.serviceId, song_id),
+      ]);
+      return "Removed (with its verses and comments for that Sunday).\n\n" +
+        planSummary(date, service, await serviceSongs(env, service.serviceId), await serviceNotes(env, service.serviceId));
     },
   },
   {
@@ -494,6 +594,25 @@ const TOOLS = [
       return results.length
         ? results.map((r) => `- ${r.serviceDate} #${r.serviceId} "${r.serviceName}" — ${r.songCount} song(s)`).join("\n")
         : "No services.";
+    },
+  },
+  {
+    name: "rename_service",
+    description: "Rename the service on a date (e.g. \"Christmas Day\").",
+    inputSchema: {
+      type: "object",
+      properties: { date: { type: "string", description: "The service's date (YYYY-MM-DD)." }, name: { type: "string", description: "The new name." } },
+      required: ["date", "name"],
+    },
+    async run(env, { date, name }) {
+      date = checkDate(date);
+      name = typeof name === "string" ? name.trim() : "";
+      if (!name) throw new ToolError("name must not be empty.");
+      if (name.length > 100) throw new ToolError("name is longer than 100 characters.");
+      const service = await findService(env, date);
+      if (!service) throw new ToolError(`There is no service on ${date}.`);
+      await env.DB.prepare("UPDATE SERVICES SET serviceName = ? WHERE serviceId = ?").bind(name, service.serviceId).run();
+      return `Renamed service #${service.serviceId} on ${date}: "${service.serviceName}" → "${name}".`;
     },
   },
 ];

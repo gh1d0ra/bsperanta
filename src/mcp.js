@@ -7,7 +7,7 @@
 
 import { NOTE_KINDS, cleanNote, insertNote, serviceNotes } from "./notes.js";
 
-const SERVER_INFO = { name: "bsperanta-songs", version: "1.1.0" };
+const SERVER_INFO = { name: "bsperanta-songs", version: "1.2.0" };
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const TIMEZONE = "America/New_York";
 const SUNDAY_TYPE = "obste";
@@ -508,6 +508,27 @@ const TOOLS = [
         no: `"${song.songName}" is marked as not about the sacrifice.`,
         unset: `"${song.songName}" is no longer marked; its lyrics decide again.`,
       }[value];
+    },
+  },
+  {
+    name: "set_song_base_key",
+    description:
+      "Set a song's base key (its original key, e.g. \"C\", \"Em\", \"F#\", \"Bbm\"), shown on the site and used for transposing. An empty key clears it.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        song_id: songIdProp,
+        key: { type: "string", description: "A note A–G, optionally # or b, optionally m for minor. Empty to clear." },
+      },
+      required: ["song_id", "key"],
+    },
+    async run(env, { song_id, key }) {
+      key = typeof key === "string" ? key.trim() : "";
+      if (key && !/^[A-G][#b]?m?$/.test(key)) throw new ToolError(`"${key}" is not a key; use e.g. C, Em, F#, Bbm.`);
+      const song = await getSong(env, song_id);
+      await env.DB.prepare("UPDATE SONGS SET baseKey = ? WHERE songId = ?").bind(key || null, song_id).run();
+      const was = song.baseKey ? ` (was ${song.baseKey})` : "";
+      return key ? `"${song.songName}" base key set to ${key}${was}.` : `"${song.songName}" base key cleared${was}.`;
     },
   },
   {

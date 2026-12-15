@@ -7,7 +7,7 @@
 
 import { NOTE_KINDS, cleanNote, insertNote, serviceNotes } from "./notes.js";
 
-const SERVER_INFO = { name: "bsperanta-songs", version: "1.2.0" };
+const SERVER_INFO = { name: "bsperanta-songs", version: "1.3.0" };
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const TIMEZONE = "America/New_York";
 const SUNDAY_TYPE = "obste";
@@ -120,6 +120,29 @@ function songLine(song, forDate, prefix = "-") {
   if (forDate && isFirstSunday(forDate)) f.push(themeFlag(song));
   else if (song.sacrificeTheme === 1) f.push("✝");
   return `${prefix} #${song.songId} ${song.songName}${key} (${song.songType}; ${sung})${f.length ? "  " + f.join("  ") : ""}`;
+}
+
+// Lyrics as the site stores them: "\n" line ends, no trailing spaces, no blank
+// lines at the start or end. Blank lines inside are kept as sent: each one
+// starts a new stanza for the chords (see renderSong in versuri/index.html).
+function cleanLyrics(text) {
+  return String(text ?? "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((l) => l.replace(/\s+$/, ""))
+    .join("\n")
+    .replace(/^\n+|\n+$/g, "");
+}
+
+// Lines per stanza, counted the way the site keys chords (every blank line
+// starts a new stanza).
+function layout(text) {
+  const out = [0];
+  for (const line of String(text || "").split("\n")) {
+    if (line.trim() === "") out.push(0);
+    else out[out.length - 1]++;
+  }
+  return out;
 }
 
 async function getSong(env, songId) {
@@ -529,6 +552,53 @@ const TOOLS = [
       await env.DB.prepare("UPDATE SONGS SET baseKey = ? WHERE songId = ?").bind(key || null, song_id).run();
       const was = song.baseKey ? ` (was ${song.baseKey})` : "";
       return key ? `"${song.songName}" base key set to ${key}${was}.` : `"${song.songName}" base key cleared${was}.`;
+    },
+  },
+  {
+    name: "get_song_lyrics",
+    description:
+      "Show a song's lyrics exactly as stored on the site: stanzas are separated by a blank line. Use it before set_song_lyrics.",
+    inputSchema: { type: "object", properties: { song_id: songIdProp }, required: ["song_id"] },
+    annotations: { readOnlyHint: true },
+    async run(env, { song_id }) {
+      const song = await getSong(env, song_id);
+      const row = await env.DB.prepare("SELECT songContent FROM SONGS WHERE songId = ?").bind(song_id).first();
+      return `${songLine(song)}\n\n${row.songContent}`;
+    },
+  },
+  {
+    name: "set_song_lyrics",
+    description:
+      "Replace a song's lyrics on the site with the full new text (not a part of it): read them first with get_song_lyrics and send the whole song. Stanzas are separated by a blank line. Chords are stored per stanza and line, so if the song has chords and its stanza or line layout changes, the answer warns that the chords need checking.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        song_id: songIdProp,
+        lyrics: { type: "string", description: "The whole song, stanzas separated by a blank line." },
+      },
+      required: ["song_id", "lyrics"],
+    },
+    annotations: { destructiveHint: true },
+    async run(env, { song_id, lyrics }) {
+      const text = cleanLyrics(lyrics);
+      if (!text) throw new ToolError("lyrics must not be empty.");
+      if (text.length > 20000) throw new ToolError("lyrics are longer than 20000 characters.");
+      const song = await getSong(env, song_id);
+      const row = await env.DB.prepare("SELECT songContent FROM SONGS WHERE songId = ?").bind(song_id).first();
+      if (row.songContent === text) return `No change: the lyrics of "${song.songName}" are already this text.`;
+      await env.DB.prepare("UPDATE SONGS SET songContent = ?, lastUpdated = CURRENT_TIMESTAMP WHERE songId = ?")
+        .bind(text, song_id)
+        .run();
+      const before = layout(row.songContent);
+      const after = layout(text);
+      const lines = [
+        `Updated the lyrics of "${song.songName}": ${before.filter(Boolean).length} → ${after.filter(Boolean).length} stanza(s), ` +
+          `${before.reduce((a, b) => a + b, 0)} → ${after.reduce((a, b) => a + b, 0)} line(s).`,
+      ];
+      if (song.hasChords && before.join(",") !== after.join(",")) {
+        lines.push("⚠ This song has chords, stored by stanza and line, and its layout changed: check the chords on the site.");
+      }
+      return lines.join("\n");
     },
   },
   {

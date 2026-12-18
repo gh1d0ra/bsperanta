@@ -6,10 +6,10 @@
 // for clients that cannot send headers.
 
 import { NOTE_KINDS, cleanNote, insertNote, serviceNotes } from "./notes.js";
-import { getProgram, cleanProgram, saveProgram } from "./program.js";
+import { getProgram, cleanProgram, saveProgram, cleanNotice, NOTICE_MAX } from "./program.js";
 import { SHARE_PARAM, SHARE_DEFAULT_DAYS, SHARE_MAX_DAYS, createShareLink, listShareLinks, revokeShareLink } from "./share.js";
 
-const SERVER_INFO = { name: "bsperanta-songs", version: "1.5.0" };
+const SERVER_INFO = { name: "bsperanta-songs", version: "1.6.0" };
 const SITE = "https://sperantanc.com";
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const TIMEZONE = "America/New_York";
@@ -771,6 +771,30 @@ const TOOLS = [
     },
   },
   {
+    name: "set_service_notice",
+    description:
+      "Set the notice of the service on a date: a message shown boxed at the top of its program page and of its list on the versuri page, e.g. a change of order. Send an empty text to remove it.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        date: { type: "string", description: "The service's date (YYYY-MM-DD)." },
+        notice: { type: "string", description: `The message, at most ${NOTICE_MAX} characters; empty to remove it.` },
+      },
+      required: ["date", "notice"],
+    },
+    async run(env, { date, notice }) {
+      date = checkDate(date);
+      const clean = cleanNotice(notice);
+      if (clean === null) throw new ToolError(`The notice is longer than ${NOTICE_MAX} characters.`);
+      const service = await findService(env, date);
+      if (!service) throw new ToolError(`There is no service on ${date}.`);
+      await env.DB.prepare("UPDATE SERVICES SET notice = ? WHERE serviceId = ?").bind(clean, service.serviceId).run();
+      return clean
+        ? `Notice set for ${date} (service #${service.serviceId}):\n📢 ${clean}\n\nShown at ${SITE}/program/?list=${service.serviceId}`
+        : `Notice removed for ${date}.`;
+    },
+  },
+  {
     name: "create_guest_link",
     description:
       `Make a guest share link: anyone who opens it is signed in as a read-only guest (songs, lyrics, chords, programs) until it expires, without a username or password. Returns links to the program page and the versuri page; the key is shown only once. Default ${SHARE_DEFAULT_DAYS} days, at most ${SHARE_MAX_DAYS}.`,
@@ -834,6 +858,7 @@ const TOOLS = [
 
 function programSummary(date, service, items, songs) {
   const lines = [`${WEEKDAYS[weekday(date)]} ${date} — service #${service.serviceId} "${service.serviceName}" — program`];
+  if (service.notice) lines.push(`📢 Notice: ${service.notice}`);
   if (!items.length) lines.push("(no program yet)");
   const byId = Object.fromEntries(songs.map((s) => [s.songId, s]));
   items.forEach((it, i) => {

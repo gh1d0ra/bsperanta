@@ -119,6 +119,20 @@
   #program.editing li.song .item:hover { transform: none; }
   #program.editing li.moment .item { background: var(--sp-surface); border: 1px dashed var(--sp-border); border-radius: 1rem; padding: 0.6rem 1rem; }
 
+  /* The service notice: a message for everyone, above the program */
+  #programNotice:empty { display: none; }
+  .noticeBox {
+    display: flex; gap: 0.85rem; align-items: flex-start; margin: -0.75rem 0 1.5rem;
+    padding: 1rem 1.15rem; border-radius: 1rem; font-size: 1.08rem; line-height: 1.45;
+    background: #fff4d6; color: #4a3a0a; border: 2px solid #e2b33c; box-shadow: 0 6px 20px rgba(201, 162, 39, 0.18);
+  }
+  [data-bs-theme="dark"] .noticeBox { background: #3a2f12; color: #f6e7b8; border-color: #b8901f; }
+  .noticeBox .icon { font-size: 1.5rem; line-height: 1.1; }
+  .noticeBox .text { white-space: pre-wrap; font-weight: 600; }
+  .noticeEdit { margin: -0.75rem 0 1.5rem; }
+  .noticeEdit textarea { font-size: 1rem; }
+  @media (max-width: 576px) { .noticeBox, .noticeEdit { margin-top: -0.25rem; margin-bottom: 1.1rem; } }
+
   #programEmpty { color: var(--sp-muted); text-align: center; padding: 2.5rem 1rem; border: 2px dashed var(--sp-border); border-radius: 1rem; }
   .editBar {
     position: sticky; bottom: 0.75rem; z-index: 5; display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 1.5rem;
@@ -179,6 +193,7 @@
 <main class="container-xl py-4">
   <div class="wrap">
     <header class="pHero" id="programHero"></header>
+    <div id="programNotice"></div>
     <ol id="program"></ol>
     <div id="programEmpty" style="display:none"></div>
     <div class="editBar" id="editBar" style="display:none">
@@ -276,6 +291,8 @@ let currentService = 0;
 let items = [];        // the program as saved
 let serviceSongs = []; // the service's song list
 let draft = null;      // the program being edited, or null
+let serviceInfo = {};  // the open service (date, name, notice)
+let noticeDraft = "";  // the notice being edited
 let allSongs = null;   // every song, loaded for the song picker
 let editingIndex = -1; // moment modal: item being edited, -1 for a new one
 
@@ -381,6 +398,7 @@ async function loadProgram() {
     api(`/api/services/${currentService}/songs`),
   ]);
   items = prog.items;
+  serviceInfo = prog.service || {};
   serviceSongs = songs;
   renderAuthArea();
 }
@@ -434,6 +452,17 @@ function render() {
        ${list.length ? `<div class="stats"><span class="stat">🎵 ${nSongs} cântări</span><span class="stat">✦ ${nMoments} momente</span>${draft ? `<span class="stat">✏️ editare</span>` : ""}</div>` : ""}
        <div class="cross" aria-hidden="true">✝</div>`
     : `<div class="eyebrow">Programul serviciului</div><h1>Program</h1><div class="cross" aria-hidden="true">✝</div>`;
+
+  // The notice: shown boxed for everyone; a text box while editing.
+  if (draft) {
+    $("programNotice").innerHTML = `<div class="noticeEdit"><label class="form-label fw-semibold" for="noticeInput">📢 Anunț (apare sus, pentru toți)</label>
+      <textarea class="form-control" id="noticeInput" rows="2" maxlength="1000" placeholder="ex. Cântăm 2 cântări comune, apoi rugăciune, apoi 2 cântări de grup…"
+        oninput="noticeDraft = this.value">${escapeHtml(noticeDraft)}</textarea></div>`;
+  } else {
+    $("programNotice").innerHTML = serviceInfo.notice
+      ? `<div class="noticeBox" role="note"><span class="icon" aria-hidden="true">📢</span><div class="text">${escapeHtml(serviceInfo.notice)}</div></div>`
+      : "";
+  }
 
   const ol = $("program");
   ol.classList.toggle("editing", !!draft);
@@ -504,6 +533,7 @@ function render() {
 
 function startEdit(fromSongs) {
   draft = items.map((it) => ({ ...it }));
+  noticeDraft = serviceInfo.notice || "";
   if (fromSongs && !draft.length) {
     draft = serviceSongs.map((x) => ({ kind: "song", songId: x.songId, songName: x.songName, note: "" }));
   }
@@ -596,11 +626,14 @@ function addSong(songId, fromPicker) {
 
 async function saveProgram() {
   try {
-    const body = { items: draft.map((it) => ({ kind: it.kind, songId: it.songId, title: it.title, note: it.note })) };
+    const body = { notice: noticeDraft, items: draft.map((it) => ({ kind: it.kind, songId: it.songId, title: it.title, note: it.note })) };
     const res = await api(`/api/services/${currentService}/program`, { method: "PUT", body: JSON.stringify(body) });
     draft = null;
     $("editError").textContent = "";
     items = res.items;
+    serviceInfo.notice = noticeDraft.trim();
+    const s = services.find((x) => x.serviceId === currentService);
+    if (s) s.notice = serviceInfo.notice;
     serviceSongs = await api(`/api/services/${currentService}/songs`);
     renderAuthArea();
   } catch (e) {

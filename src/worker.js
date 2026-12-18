@@ -1,6 +1,6 @@
 import { handleMcp } from "./mcp.js";
 import { NOTE_KINDS, cleanNote, insertNote, serviceNotes } from "./notes.js";
-import { programTableSql, getProgram, cleanProgram, saveProgram } from "./program.js";
+import { programTableSql, getProgram, cleanProgram, saveProgram, cleanNotice, NOTICE_MAX } from "./program.js";
 import {
   SHARE_PARAM, createShareLink, findShareLink, shareLinkIsLive, listShareLinks, revokeShareLink, shareSessionPayload,
 } from "./share.js";
@@ -252,6 +252,12 @@ async function ensureServiceTables(env) {
     env.DB.prepare(programTableSql()),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS SERVICE_PROGRAM_BY_SERVICE ON SERVICE_PROGRAM (serviceId, itemOrder)"),
   ]);
+  // SERVICES.notice: a message shown at the top of the program and versuri
+  // pages for that service (e.g. a change of order). Added on first use.
+  const { results: cols } = await env.DB.prepare("PRAGMA table_info(SERVICES)").all();
+  if (!cols.some((c) => c.name === "notice")) {
+    await env.DB.prepare("ALTER TABLE SERVICES ADD COLUMN notice TEXT NOT NULL DEFAULT ''").run();
+  }
   serviceTablesReady = true;
 }
 
@@ -329,7 +335,7 @@ async function handleServicesApi(request, env, url) {
     // Upcoming services plus the past week; ?all=1 for every service.
     const all = url.searchParams.get("all") === "1";
     const { results } = await env.DB.prepare(
-      `SELECT sv.serviceId, sv.serviceDate, sv.serviceName,
+      `SELECT sv.serviceId, sv.serviceDate, sv.serviceName, sv.notice,
               (SELECT COUNT(*) FROM SERVICE_SONGS ss WHERE ss.serviceId = sv.serviceId) AS songCount
        FROM SERVICES sv
        ${all ? "" : "WHERE sv.serviceDate >= date('now', '-7 days')"}
@@ -492,6 +498,12 @@ async function handleServiceProgram(request, env, serviceId) {
   const body = await request.json();
   const items = await cleanProgram(env, body.items);
   if (typeof items === "string") return json({ error: items }, 400);
+  // The notice is saved with the program when it is sent.
+  if (body.notice !== undefined) {
+    const notice = cleanNotice(body.notice);
+    if (notice === null) return json({ error: `The notice is longer than ${NOTICE_MAX} characters.` }, 400);
+    await env.DB.prepare("UPDATE SERVICES SET notice = ? WHERE serviceId = ?").bind(notice, serviceId).run();
+  }
   await saveProgram(env, serviceId, items);
   return json({ ok: true, items: await getProgram(env, serviceId) });
 }

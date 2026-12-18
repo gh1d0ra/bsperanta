@@ -101,6 +101,17 @@
   #chordsEditor hr { border: 0; border-top: 2px dashed var(--sp-border); opacity: 1; margin: 16px 0; }
   .modal .form-label { font-weight: 500; margin-bottom: 0.3rem; }
 
+  /* The service notice, above the list */
+  #serviceNotice:empty { display: none; }
+  .noticeBox {
+    display: flex; gap: 0.75rem; align-items: flex-start; margin-bottom: 0.9rem;
+    padding: 0.85rem 1rem; border-radius: 0.9rem; font-size: 1.05rem; line-height: 1.45;
+    background: #fff4d6; color: #4a3a0a; border: 2px solid #e2b33c;
+  }
+  [data-bs-theme="dark"] .noticeBox { background: #3a2f12; color: #f6e7b8; border-color: #b8901f; }
+  .noticeBox .icon { font-size: 1.4rem; line-height: 1.1; }
+  .noticeBox .text { white-space: pre-wrap; font-weight: 600; }
+
   /* Shown instead of the songs when nobody is logged in */
   .loginGate { max-width: 520px; margin: 3rem auto; text-align: center; padding: 2.5rem 2rem; height: auto; }
   .loginGate .gateIcon { font-size: 2.5rem; margin-bottom: 0.5rem; }
@@ -156,6 +167,7 @@
     <button class="btn btn-primary btn-lg" id="gateBtn" data-bs-toggle="modal" data-bs-target="#loginModal">Autentificare</button>
   </div>
   <div class="sp-card listCard needsLogin">
+    <div id="serviceNotice"></div>
     <div class="listBar">
       <select id="listPicker" class="form-select" onchange="switchList(this.value)">
         <option value="0">Selected</option>
@@ -549,6 +561,11 @@ function renderListControls() {
   const isAdmin = me.loggedIn && me.permission && me.permission.includes("admin");
   document.querySelectorAll(".adminOnly").forEach((el) => (el.style.display = isAdmin ? "inline-block" : "none"));
   $("deleteServiceBtn").style.display = isAdmin && currentList ? "inline-block" : "none";
+  // The service notice (set on the program page), boxed above the list.
+  const svc = services.find((x) => x.serviceId === currentList);
+  $("serviceNotice").innerHTML = svc && svc.notice
+    ? `<div class="noticeBox" role="note"><span class="icon" aria-hidden="true">📢</span><div class="text">${escapeHtml(svc.notice)}</div></div>`
+    : "";
   $("selectBtn").textContent = currentList ? "Add to Service" : "Add to Selected";
   $("selectBtn").title = `Add to ${currentListName()}`;
 }

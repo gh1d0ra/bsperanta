@@ -9,6 +9,14 @@
 // ProPresenter export follow the program.
 
 export const PROGRAM_KINDS = ["song", "moment"];
+export const NOTICE_MAX = 1000;
+
+// A service's notice (SERVICES.notice), trimmed; null when it is too long.
+// An empty notice clears it.
+export function cleanNotice(text) {
+  const notice = typeof text === "string" ? text.replace(/\r\n?/g, "\n").trim() : "";
+  return notice.length > NOTICE_MAX ? null : notice;
+}
 const TITLE_MAX = 200;
 const NOTE_MAX = 500;
 const ITEMS_MAX = 100;

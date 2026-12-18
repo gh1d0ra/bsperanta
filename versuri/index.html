@@ -150,6 +150,7 @@
       <button class="btn btn-outline-danger adminOnly" id="deleteServiceBtn" style="display:none" onclick="deleteService()">Delete service</button>
       <div class="listMeta ms-auto">
         <span id="offlineStatus"></span>
+        <a href="/program/" id="programLink" style="display:none">📋 Program</a>
         <a href="/api/selected/export" id="exportSelectedBtn" style="display:none">⬇ Export for ProPresenter</a>
       </div>
     </div>
@@ -701,6 +702,8 @@ function renderSelected() {
   ul.innerHTML = "";
   $("exportSelectedBtn").style.display = selectedSongs.length ? "inline" : "none";
   $("exportSelectedBtn").href = listUrl("/export");
+  $("programLink").style.display = currentList ? "inline" : "none";
+  $("programLink").href = `/program/?list=${currentList}`;
   if (!selectedSongs.length && currentList) {
     ul.innerHTML = `<li id="selectedEmpty">No songs in this service yet.</li>`;
   }

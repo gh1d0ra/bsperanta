@@ -1,5 +1,6 @@
 import { handleMcp } from "./mcp.js";
 import { NOTE_KINDS, cleanNote, insertNote, serviceNotes } from "./notes.js";
+import { programTableSql, getProgram, cleanProgram, saveProgram } from "./program.js";
 
 const SESSION_COOKIE = "session";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
@@ -214,6 +215,9 @@ async function ensureServiceTables(env) {
        )`
     ),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS SERVICE_NOTES_BY_SERVICE ON SERVICE_NOTES (serviceId, songId)"),
+    // The running order: songs and the moments between them (see program.js).
+    env.DB.prepare(programTableSql()),
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS SERVICE_PROGRAM_BY_SERVICE ON SERVICE_PROGRAM (serviceId, itemOrder)"),
   ]);
   serviceTablesReady = true;
 }
@@ -314,6 +318,9 @@ async function handleServicesApi(request, env, url) {
   const notesMatch = pathname.match(/^\/api\/services\/(\d+)\/notes(?:\/(\d+))?$/);
   if (notesMatch) return handleServiceNotes(request, env, parseInt(notesMatch[1], 10), notesMatch[2] ? parseInt(notesMatch[2], 10) : null);
 
+  const programMatch = pathname.match(/^\/api\/services\/(\d+)\/program$/);
+  if (programMatch) return handleServiceProgram(request, env, parseInt(programMatch[1], 10));
+
   const m = pathname.match(/^\/api\/services\/(\d+)(?:\/(songs|reorder|export|full)(?:\/(\d+))?)?$/);
   if (!m) return json({ error: "Not found" }, 404);
   const serviceId = parseInt(m[1], 10);
@@ -327,6 +334,7 @@ async function handleServicesApi(request, env, url) {
     if (!(await requireAdmin(request, env))) return json({ error: "Unauthorized" }, 401);
     await env.DB.batch([
       env.DB.prepare("DELETE FROM SERVICE_NOTES WHERE serviceId = ?").bind(serviceId),
+      env.DB.prepare("DELETE FROM SERVICE_PROGRAM WHERE serviceId = ?").bind(serviceId),
       env.DB.prepare("DELETE FROM SERVICE_SONGS WHERE serviceId = ?").bind(serviceId),
       env.DB.prepare("DELETE FROM SERVICES WHERE serviceId = ?").bind(serviceId),
     ]);
@@ -374,6 +382,7 @@ async function handleServicesApi(request, env, url) {
   if (sub === "songs" && songId && method === "DELETE") {
     await env.DB.batch([
       env.DB.prepare("DELETE FROM SERVICE_NOTES WHERE serviceId = ? AND songId = ?").bind(serviceId, songId),
+      env.DB.prepare("DELETE FROM SERVICE_PROGRAM WHERE serviceId = ? AND songId = ?").bind(serviceId, songId),
       env.DB.prepare("DELETE FROM SERVICE_SONGS WHERE serviceId = ? AND songId = ?").bind(serviceId, songId),
     ]);
     return json({ ok: true });
@@ -434,6 +443,22 @@ async function handleServiceNotes(request, env, serviceId, noteId) {
   }
 
   return json({ error: "Not found" }, 404);
+}
+
+// /api/services/:id/program  GET (everyone): {service, items}
+//                            PUT {items: [{kind: "song", songId, note} | {kind: "moment", title, note}]}
+//                            replaces the whole program (admin).
+async function handleServiceProgram(request, env, serviceId) {
+  const service = await env.DB.prepare("SELECT * FROM SERVICES WHERE serviceId = ?").bind(serviceId).first();
+  if (!service) return json({ error: "Service not found" }, 404);
+  if (request.method === "GET") return json({ service, items: await getProgram(env, serviceId) });
+  if (request.method !== "PUT") return json({ error: "Not found" }, 404);
+  if (!(await requireAdmin(request, env))) return json({ error: "Unauthorized" }, 401);
+  const body = await request.json();
+  const items = await cleanProgram(env, body.items);
+  if (typeof items === "string") return json({ error: items }, 400);
+  await saveProgram(env, serviceId, items);
+  return json({ ok: true, items: await getProgram(env, serviceId) });
 }
 
 async function handleApi(request, env, url) {
@@ -545,6 +570,7 @@ async function handleApi(request, env, url) {
     await ensureServiceTables(env);
     await env.DB.batch([
       env.DB.prepare("DELETE FROM SERVICE_NOTES WHERE songId = ?").bind(songId),
+      env.DB.prepare("DELETE FROM SERVICE_PROGRAM WHERE songId = ?").bind(songId),
       env.DB.prepare("DELETE FROM SERVICE_SONGS WHERE songId = ?").bind(songId),
     ]);
     return json({ ok: true });

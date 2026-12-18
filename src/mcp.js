@@ -6,8 +6,10 @@
 // for clients that cannot send headers.
 
 import { NOTE_KINDS, cleanNote, insertNote, serviceNotes } from "./notes.js";
+import { getProgram, cleanProgram, saveProgram } from "./program.js";
 
-const SERVER_INFO = { name: "bsperanta-songs", version: "1.3.0" };
+const SERVER_INFO = { name: "bsperanta-songs", version: "1.4.0" };
+const SITE = "https://sperantanc.com";
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const TIMEZONE = "America/New_York";
 const SUNDAY_TYPE = "obste";
@@ -440,6 +442,7 @@ const TOOLS = [
       if (!service) throw new ToolError(`There is no service on ${date}.`);
       await env.DB.batch([
         env.DB.prepare("DELETE FROM SERVICE_NOTES WHERE serviceId = ? AND songId = ?").bind(service.serviceId, song_id),
+        env.DB.prepare("DELETE FROM SERVICE_PROGRAM WHERE serviceId = ? AND songId = ?").bind(service.serviceId, song_id),
         env.DB.prepare("DELETE FROM SERVICE_SONGS WHERE serviceId = ? AND songId = ?").bind(service.serviceId, song_id),
       ]);
       return "Removed (with its verses and comments for that Sunday).\n\n" +
@@ -706,7 +709,91 @@ const TOOLS = [
       return `Renamed service #${service.serviceId} on ${date}: "${service.serviceName}" → "${name}".`;
     },
   },
+  {
+    name: "get_service_program",
+    description:
+      "Show the running order (program) of the service on a date: its songs with the moments between them (welcome, prayer, sermon...), each with its note (e.g. Grup, Flaut). Also lists songs on the service's list that the program leaves out.",
+    inputSchema: { type: "object", properties: { date: dateProp("The service's date") } },
+    annotations: { readOnlyHint: true },
+    async run(env, { date }) {
+      date = checkDate(date || nextSunday());
+      const service = await findService(env, date);
+      if (!service) return `There is no service on ${date}.`;
+      return programSummary(date, service, await getProgram(env, service.serviceId), await serviceSongs(env, service.serviceId));
+    },
+  },
+  {
+    name: "set_service_program",
+    description:
+      "Replace the whole running order (program) of the service on a date, creating the service if there is none. Give every item in order: a song as {song_id, note?}, any other moment (welcome, prayer, sermon, offering...) as {title, note?}. The note says who or how, e.g. \"Grup\" or \"Flaut\". The program's songs are added to the service's song list, and the list is put in the program's order. Read it first with get_service_program when changing an existing program.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        date: dateProp("The service's date"),
+        items: {
+          type: "array",
+          minItems: 1,
+          items: {
+            type: "object",
+            properties: {
+              song_id: { type: "integer", description: "For a song: its id." },
+              title: { type: "string", description: "For a moment that is not a song: what it is, e.g. \"Rugăciune\"." },
+              note: { type: "string", description: "Optional: who or how, e.g. \"Grup\", \"Flaut\", a preacher's name." },
+            },
+          },
+        },
+      },
+      required: ["items"],
+    },
+    annotations: { destructiveHint: true },
+    async run(env, { date, items }) {
+      date = checkDate(date || nextSunday());
+      if (!Array.isArray(items) || !items.length) throw new ToolError("items must be a non-empty list.");
+      const clean = await cleanProgram(
+        env,
+        items.map((it) =>
+          it && it.song_id
+            ? { kind: "song", songId: it.song_id, note: it.note }
+            : { kind: "moment", title: it && it.title, note: it && it.note }
+        )
+      );
+      if (typeof clean === "string") throw new ToolError(clean);
+      let service = await findService(env, date);
+      if (!service) {
+        service = await env.DB.prepare("INSERT INTO SERVICES (serviceDate, serviceName) VALUES (?, ?) RETURNING *")
+          .bind(date, defaultServiceName(date))
+          .first();
+      }
+      await saveProgram(env, service.serviceId, clean);
+      return "Program saved.\n\n" +
+        programSummary(date, service, await getProgram(env, service.serviceId), await serviceSongs(env, service.serviceId));
+    },
+  },
 ];
+
+function programSummary(date, service, items, songs) {
+  const lines = [`${WEEKDAYS[weekday(date)]} ${date} — service #${service.serviceId} "${service.serviceName}" — program`];
+  if (!items.length) lines.push("(no program yet)");
+  const byId = Object.fromEntries(songs.map((s) => [s.songId, s]));
+  items.forEach((it, i) => {
+    const note = it.note ? ` — ${it.note}` : "";
+    if (it.kind === "song") {
+      const s = byId[it.songId];
+      lines.push(s ? songLine(s, date, `${i + 1}. 🎵`) + note : `${i + 1}. 🎵 #${it.songId} ${it.songName || "?"}${note}`);
+    } else {
+      lines.push(`${i + 1}. • ${it.title}${note}`);
+    }
+  });
+  const inProgram = new Set(items.filter((it) => it.kind === "song").map((it) => it.songId));
+  const left = songs.filter((s) => !inProgram.has(s.songId));
+  if (items.length && left.length) {
+    lines.push("", "On the song list but not in the program:", ...left.map((s) => songLine(s, date)));
+  }
+  const warn = songs.filter((s) => inProgram.has(s.songId) && flags(s, date).some((f) => f.startsWith("⚠"))).length;
+  if (warn) lines.push("", `⚠ ${warn} song(s) in the program are missing a base key or chords.`);
+  lines.push("", `Page: ${SITE}/program/?list=${service.serviceId}`);
+  return lines.join("\n");
+}
 
 // ---------- prompts (the weekly routines) ----------
 

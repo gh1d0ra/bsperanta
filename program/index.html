@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+<meta charset="UTF-8" />
+<title>Program - Biserica Speranța</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1d3557">
+<script src="/assets/theme.js"></script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
+<link rel="stylesheet" href="/assets/site.css">
+<style>
+  body { font-size: 17px; }
+  #topBar { padding: 0.6rem 0; }
+  #topBar .container-xl { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+  #topBar .btn { min-height: 44px; }
+  #authArea { margin-left: auto; display: flex; align-items: center; gap: 0.5rem; }
+  #authArea .who { color: var(--sp-muted); font-size: 0.95rem; }
+
+  .programCard { padding: 1.25rem 1.5rem; }
+  .programBar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 1rem; }
+  .programBar #listPicker { width: auto; max-width: 100%; font-weight: 600; min-height: 44px; }
+  .programBar .btn { min-height: 44px; }
+  .programTitle { font-size: 1.5rem; font-weight: 700; margin: 0 0 1rem; }
+  .programTitle small { display: block; font-size: 0.95rem; font-weight: 400; color: var(--sp-muted); }
+
+  #program { list-style: none; margin: 0; padding: 0; counter-reset: item; }
+  #program li {
+    display: flex; align-items: center; gap: 0.75rem;
+    padding: 0.7rem 0.9rem; margin-bottom: 0.5rem;
+    border: 1px solid var(--sp-border); border-radius: var(--bs-border-radius-lg); background: var(--sp-surface);
+  }
+  #program li .num { min-width: 1.8rem; color: var(--sp-muted); font-weight: 600; text-align: right; }
+  #program li .body { flex: 1; min-width: 0; }
+  #program li .title { font-size: 1.1rem; font-weight: 600; }
+  #program li.song .title a { color: var(--sp-text); text-decoration: none; }
+  #program li.song .title a:hover { color: var(--sp-navy); text-decoration: underline; }
+  #program li.song .title::before { content: "🎵 "; }
+  #program li.moment { background: var(--sp-gold-soft); border-color: color-mix(in srgb, var(--sp-gold) 45%, transparent); }
+  #program li.moment .title { font-style: italic; }
+  #program li .key { font-family: 'Courier New', Courier, monospace; font-weight: 700; color: var(--sp-chord); margin-left: 0.4rem; }
+  #program li .note { color: var(--sp-muted); font-size: 0.95rem; white-space: pre-wrap; }
+  #program li .tools { display: flex; gap: 4px; }
+  #program li .tools button {
+    width: 38px; height: 38px; border-radius: 50%; border: 1px solid var(--sp-border);
+    background: var(--sp-surface); color: var(--sp-muted); padding: 0; line-height: 1; touch-action: manipulation;
+  }
+  #program li .tools button:hover { color: var(--sp-text); border-color: var(--sp-text); }
+  #program li .tools button.del:hover { color: #dc3545; border-color: #dc3545; }
+  #programEmpty { color: var(--sp-muted); font-style: italic; }
+  .editBar { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 1rem; }
+  .editBar .btn { min-height: 44px; }
+  #leftOut { margin-top: 1.25rem; font-size: 0.95rem; color: var(--sp-muted); }
+  #leftOut:empty { display: none; }
+  #leftOut button { margin: 0.2rem 0.3rem 0 0; }
+  #songPickList button { text-align: left; }
+
+  @media print {
+    #topBar, .programBar, .editBar, #leftOut, #program li .tools { display: none !important; }
+    body { background: #fff; }
+    .programCard { box-shadow: none; border: 0; padding: 0; }
+    #program li { break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<nav class="sp-navbar sticky-top" id="topBar">
+  <div class="container-xl">
+    <a class="sp-brand text-decoration-none me-1" href="/" title="Acasă"><span class="sp-brand-mark">✝</span></a>
+    <a class="btn btn-soft" id="versuriLink" href="/versuri/">← Versuri</a>
+    <div id="authArea"></div>
+  </div>
+</nav>
+
+<main class="container-xl py-3">
+  <div class="sp-card programCard">
+    <div class="programBar">
+      <select id="listPicker" class="form-select" onchange="switchService(this.value)"></select>
+      <button class="btn btn-soft" onclick="window.print()">🖨 Print</button>
+      <button class="btn btn-gold adminOnly" id="editBtn" style="display:none" onclick="startEdit()">✏️ Edit program</button>
+    </div>
+    <h1 class="programTitle" id="programTitle"></h1>
+    <ol id="program"></ol>
+    <div id="programEmpty" style="display:none"></div>
+    <div class="editBar" id="editBar" style="display:none">
+      <button class="btn btn-soft" onclick="openMomentModal(-1)">+ Moment</button>
+      <button class="btn btn-soft" onclick="openSongPicker()">+ Cântare</button>
+      <span class="ms-auto"></span>
+      <button class="btn btn-outline-secondary" onclick="cancelEdit()">Cancel</button>
+      <button class="btn btn-primary" onclick="saveProgram()">Save</button>
+    </div>
+    <div id="editError" class="text-danger mt-2"></div>
+    <div id="leftOut"></div>
+  </div>
+</main>
+
+<!-- Moment / note modal -->
+<div class="modal fade" id="momentModal" tabindex="-1">
+  <div class="modal-dialog"><div class="modal-content">
+    <div class="modal-header"><h5 class="modal-title" id="momentModalTitle">Moment</h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+    <div class="modal-body">
+      <div id="momentTitleWrap">
+        <label class="form-label" for="momentTitle">Ce urmează</label>
+        <input class="form-control mb-2" id="momentTitle" maxlength="200" placeholder="ex. Rugăciune, Predica" list="momentSuggestions">
+        <datalist id="momentSuggestions">
+          <option value="Cuvânt de bun venit"></option>
+          <option value="Rugăciune"></option>
+          <option value="Chemare la rugăciune"></option>
+          <option value="Predica"></option>
+          <option value="Strângerea darurilor"></option>
+          <option value="Anunțuri"></option>
+          <option value="Binecuvântarea"></option>
+        </datalist>
+        <div class="mb-3"></div>
+      </div>
+      <label class="form-label" for="momentNote">Notă (cine / cum)</label>
+      <textarea class="form-control" id="momentNote" rows="2" maxlength="500" placeholder="ex. Grup, Flaut, numele predicatorului"></textarea>
+    </div>
+    <div class="modal-footer"><button class="btn btn-primary" onclick="saveMoment()">OK</button></div>
+  </div></div>
+</div>
+
+<!-- Song picker -->
+<div class="modal fade" id="songModal" tabindex="-1">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable"><div class="modal-content">
+    <div class="modal-header"><h5 class="modal-title">Adaugă cântare</h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+    <div class="modal-body">
+      <input class="form-control mb-2" id="songSearch" placeholder="Caută..." oninput="renderSongPicker()">
+      <input class="form-control mb-3" id="songNote" maxlength="500" placeholder="Notă (opțional), ex. Grup, Flaut">
+      <div class="list-group" id="songPickList"></div>
+    </div>
+  </div></div>
+</div>
+
+<!-- Login Modal -->
+<div class="modal fade" id="loginModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered"><div class="modal-content">
+    <div class="modal-header"><h5 class="modal-title">Autentificare</h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+    <div class="modal-body">
+      <input class="form-control mb-2" id="loginUser" placeholder="Utilizator" autocomplete="username">
+      <input class="form-control" id="loginPass" type="password" placeholder="Parola" autocomplete="current-password">
+      <div id="loginError" class="text-danger mt-2"></div>
+    </div>
+    <div class="modal-footer"><button class="btn btn-primary" onclick="doLogin()">Autentifica</button></div>
+  </div></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+let me = { loggedIn: false };
+let services = [];
+let currentService = 0;
+let items = [];        // the program as saved
+let serviceSongs = []; // the service's song list
+let draft = null;      // the program being edited, or null
+let allSongs = null;   // every song, loaded for the song picker
+let editingIndex = -1; // moment modal: item being edited, -1 for a new one
+
+function $(id) { return document.getElementById(id); }
+function modal(id) { return bootstrap.Modal.getOrCreateInstance($(id)); }
+function escapeHtml(str) {
+  return String(str ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function isAdmin() { return me.loggedIn && me.permission && me.permission.includes("admin"); }
+
+async function api(path, opts) {
+  const res = await fetch(path, { credentials: "include", headers: { "Content-Type": "application/json" }, ...opts });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || res.statusText);
+  }
+  return res.json();
+}
+
+function renderAuthArea() {
+  const el = $("authArea");
+  el.innerHTML = me.loggedIn
+    ? `<span class="who d-none d-sm-inline">${escapeHtml(me.title || "")}</span><button class="btn btn-soft" onclick="doLogout()">Log Out</button>`
+    : `<button class="btn btn-soft" data-bs-toggle="modal" data-bs-target="#loginModal">Login</button>`;
+  document.querySelectorAll(".adminOnly").forEach((e) => (e.style.display = isAdmin() && currentService && !draft ? "inline-block" : "none"));
+  if (!isAdmin() && draft) cancelEdit();
+  else render();
+}
+
+async function refreshMe() {
+  try { me = await api("/api/me"); } catch (e) { me = { loggedIn: false }; }
+  renderAuthArea();
+}
+
+async function doLogin() {
+  try {
+    me = await api("/api/login", { method: "POST", body: JSON.stringify({ username: $("loginUser").value, password: $("loginPass").value }) });
+    $("loginError").textContent = "";
+    modal("loginModal").hide();
+    renderAuthArea();
+  } catch (e) {
+    $("loginError").textContent = e.message;
+  }
+}
+
+async function doLogout() {
+  await api("/api/logout", { method: "POST" });
+  me = { loggedIn: false };
+  renderAuthArea();
+}
+
+function todayIso() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function serviceLabel(s) {
+  const [y, m, d] = s.serviceDate.split("-");
+  let label = `${d}.${m}.${y}`;
+  if (s.serviceName) label += ` – ${s.serviceName}`;
+  if (s.serviceDate === todayIso()) label += " (azi)";
+  return label;
+}
+
+function longDate(iso) {
+  const d = new Date(`${iso}T12:00:00`);
+  return d.toLocaleDateString("ro-RO", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+}
+
+async function loadServices() {
+  services = await api("/api/services");
+  const picker = $("listPicker");
+  picker.innerHTML = services.map((s) => `<option value="${s.serviceId}">${escapeHtml(serviceLabel(s))}</option>`).join("");
+  if (!services.length) picker.innerHTML = `<option value="0">(niciun serviciu)</option>`;
+}
+
+// Today's service, else the nearest upcoming one, else the latest.
+function defaultService() {
+  const today = todayIso();
+  const upcoming = services.filter((s) => s.serviceDate >= today);
+  if (upcoming.length) return upcoming[0].serviceId;
+  return services.length ? services[services.length - 1].serviceId : 0;
+}
+
+async function switchService(value) {
+  if (draft && !confirm("Renunți la modificările nesalvate?")) { $("listPicker").value = String(currentService); return; }
+  draft = null;
+  currentService = parseInt(value, 10) || 0;
+  history.replaceState(null, "", currentService ? `?list=${currentService}` : location.pathname);
+  await loadProgram();
+}
+
+async function loadProgram() {
+  $("listPicker").value = String(currentService);
+  $("versuriLink").href = currentService ? `/versuri/?list=${currentService}` : "/versuri/";
+  if (!currentService) { items = []; serviceSongs = []; renderAuthArea(); return; }
+  const [prog, songs] = await Promise.all([
+    api(`/api/services/${currentService}/program`),
+    api(`/api/services/${currentService}/songs`),
+  ]);
+  items = prog.items;
+  serviceSongs = songs;
+  renderAuthArea();
+}
+
+function songHref(songId) { return `/versuri/?list=${currentService}&song=${songId}`; }
+
+function render() {
+  const s = services.find((x) => x.serviceId === currentService);
+  $("programTitle").innerHTML = s
+    ? `${escapeHtml(s.serviceName || "Program")}<small>${escapeHtml(longDate(s.serviceDate))}</small>`
+    : "Program";
+  const list = draft || items;
+  const ol = $("program");
+  ol.innerHTML = list.map((it, i) => {
+    const note = it.note ? `<div class="note">${escapeHtml(it.note)}</div>` : "";
+    const tools = draft
+      ? `<div class="tools">
+           <button title="Sus" onclick="moveItem(${i}, -1)" ${i === 0 ? "disabled" : ""}>↑</button>
+           <button title="Jos" onclick="moveItem(${i}, 1)" ${i === list.length - 1 ? "disabled" : ""}>↓</button>
+           <button title="Editează" onclick="openMomentModal(${i})">✎</button>
+           <button class="del" title="Șterge" onclick="removeItem(${i})">✕</button>
+         </div>`
+      : "";
+    const title = it.kind === "song"
+      ? `<a href="${songHref(it.songId)}">${escapeHtml(it.songName || `#${it.songId}`)}</a>${it.baseKey ? `<span class="key">${escapeHtml(it.baseKey)}</span>` : ""}`
+      : escapeHtml(it.title);
+    return `<li class="${it.kind}"><span class="num">${i + 1}.</span><div class="body"><div class="title">${title}</div>${note}</div>${tools}</li>`;
+  }).join("");
+
+  const empty = $("programEmpty");
+  if (!currentService) {
+    empty.textContent = "Nu este niciun serviciu planificat.";
+  } else if (!list.length) {
+    empty.innerHTML = isAdmin() && !draft
+      ? `Programul nu este făcut încă. <button class="btn btn-sm btn-soft ms-2" onclick="startEdit(true)">Începe din lista de cântări</button>`
+      : "Programul nu este făcut încă.";
+  }
+  empty.style.display = list.length && currentService ? "none" : "block";
+
+  $("editBar").style.display = draft ? "flex" : "none";
+  $("editBtn").style.display = isAdmin() && currentService && !draft ? "inline-block" : "none";
+
+  // Songs on the service's list that the program does not include.
+  const inProgram = new Set(list.filter((it) => it.kind === "song").map((it) => it.songId));
+  const left = serviceSongs.filter((x) => !inProgram.has(x.songId));
+  $("leftOut").innerHTML = list.length && left.length && (draft || isAdmin())
+    ? `Pe lista de cântări, dar nu în program:<br>` + left.map((x) =>
+        draft
+          ? `<button class="btn btn-sm btn-soft" onclick="addSong(${x.songId})">+ ${escapeHtml(x.songName)}</button>`
+          : `<a class="me-2" href="${songHref(x.songId)}">${escapeHtml(x.songName)}</a>`
+      ).join("")
+    : "";
+}
+
+function startEdit(fromSongs) {
+  draft = items.map((it) => ({ ...it }));
+  if (fromSongs && !draft.length) {
+    draft = serviceSongs.map((x) => ({ kind: "song", songId: x.songId, songName: x.songName, note: "" }));
+  }
+  $("editError").textContent = "";
+  renderAuthArea();
+}
+
+function cancelEdit() {
+  draft = null;
+  $("editError").textContent = "";
+  renderAuthArea();
+}
+
+function moveItem(i, dir) {
+  const j = i + dir;
+  if (j < 0 || j >= draft.length) return;
+  [draft[i], draft[j]] = [draft[j], draft[i]];
+  render();
+}
+
+function removeItem(i) {
+  draft.splice(i, 1);
+  render();
+}
+
+function openMomentModal(i) {
+  editingIndex = i;
+  const it = i >= 0 ? draft[i] : { kind: "moment", title: "", note: "" };
+  const isSong = it.kind === "song";
+  $("momentModalTitle").textContent = isSong ? it.songName : i >= 0 ? "Editează momentul" : "Moment nou";
+  $("momentTitleWrap").style.display = isSong ? "none" : "block";
+  $("momentTitle").value = it.title || "";
+  $("momentNote").value = it.note || "";
+  modal("momentModal").show();
+  setTimeout(() => (isSong ? $("momentNote") : $("momentTitle")).focus(), 300);
+}
+
+function saveMoment() {
+  const title = $("momentTitle").value.trim();
+  const note = $("momentNote").value.trim();
+  if (editingIndex >= 0) {
+    const it = draft[editingIndex];
+    if (it.kind === "moment") {
+      if (!title) return;
+      it.title = title;
+    }
+    it.note = note;
+  } else {
+    if (!title) return;
+    draft.push({ kind: "moment", title, note });
+  }
+  modal("momentModal").hide();
+  render();
+}
+
+async function openSongPicker() {
+  $("songSearch").value = "";
+  $("songNote").value = "";
+  if (!allSongs) {
+    try { allSongs = await api("/api/songs?all=1"); } catch (e) { allSongs = []; }
+  }
+  renderSongPicker();
+  modal("songModal").show();
+  setTimeout(() => $("songSearch").focus(), 300);
+}
+
+function plain(s) { return String(s).normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase(); }
+
+function renderSongPicker() {
+  const q = plain($("songSearch").value.trim());
+  // The service's own songs first, then every song matching the search.
+  const ids = new Set(serviceSongs.map((s) => s.songId));
+  const pool = [...serviceSongs, ...(allSongs || []).filter((s) => !ids.has(s.songId))];
+  const list = pool.filter((s) => !q || plain(s.songName).includes(q)).slice(0, 60);
+  $("songPickList").innerHTML = list.map((s) =>
+    `<button class="list-group-item list-group-item-action" onclick="addSong(${s.songId}, true)">
+       ${escapeHtml(s.songName)}${ids.has(s.songId) ? ' <span class="badge text-bg-secondary ms-1">pe listă</span>' : ""}
+     </button>`
+  ).join("") || `<div class="text-muted">Nicio cântare.</div>`;
+}
+
+function addSong(songId, fromPicker) {
+  const s = serviceSongs.find((x) => x.songId === songId) || (allSongs || []).find((x) => x.songId === songId);
+  if (!s) return;
+  const note = fromPicker ? $("songNote").value.trim() : "";
+  draft.push({ kind: "song", songId, songName: s.songName, baseKey: s.baseKey, note });
+  if (fromPicker) modal("songModal").hide();
+  render();
+}
+
+async function saveProgram() {
+  try {
+    const body = { items: draft.map((it) => ({ kind: it.kind, songId: it.songId, title: it.title, note: it.note })) };
+    const res = await api(`/api/services/${currentService}/program`, { method: "PUT", body: JSON.stringify(body) });
+    draft = null;
+    $("editError").textContent = "";
+    items = res.items;
+    serviceSongs = await api(`/api/services/${currentService}/songs`);
+    renderAuthArea();
+  } catch (e) {
+    $("editError").textContent = e.message;
+  }
+}
+
+window.addEventListener("beforeunload", (e) => { if (draft) e.preventDefault(); });
+
+(async function init() {
+  await refreshMe();
+  await loadServices();
+  const param = parseInt(new URLSearchParams(location.search).get("list") || "0", 10);
+  currentService = services.some((s) => s.serviceId === param) ? param : defaultService();
+  await loadProgram();
+})();
+</script>
+</body>
+</html>

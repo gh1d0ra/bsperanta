@@ -270,6 +270,8 @@ async function ensureSongColumns(env) {
   if (!has("sacrificeTheme")) {
     await env.DB.prepare("ALTER TABLE SONGS ADD COLUMN sacrificeTheme INTEGER").run();
   }
+  // The congregational song type was renamed from "obste" to "comune".
+  await env.DB.prepare("UPDATE SONGS SET songType = 'comune' WHERE songType = 'obste'").run();
   songColumnsReady = true;
 }
 

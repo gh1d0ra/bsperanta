@@ -12,7 +12,7 @@ const SERVER_INFO = { name: "bsperanta-songs", version: "1.4.0" };
 const SITE = "https://sperantanc.com";
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const TIMEZONE = "America/New_York";
-const SUNDAY_TYPE = "obste";
+const SUNDAY_TYPE = "comune"; // congregational songs (was "obste")
 const SUNDAY_TARGET = 5;
 const DEFAULT_SERVICE_NAME = "Duminică";
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -201,7 +201,7 @@ function noteLine(n) {
 
 function planSummary(date, service, songs, notes = []) {
   const lines = [`${WEEKDAYS[weekday(date)]} ${date}${service ? ` — service #${service.serviceId} "${service.serviceName}"` : " — no service created yet"}`];
-  const obste = songs.filter((s) => s.songType === SUNDAY_TYPE).length;
+  const comune = songs.filter((s) => s.songType === SUNDAY_TYPE).length;
   if (!songs.length) lines.push("(no songs selected)");
   songs.forEach((s, i) => {
     lines.push(songLine(s, date, `${i + 1}.`));
@@ -209,9 +209,9 @@ function planSummary(date, service, songs, notes = []) {
   });
   lines.push("");
   lines.push(
-    obste >= SUNDAY_TARGET
-      ? `✓ ${obste}/${SUNDAY_TARGET} "${SUNDAY_TYPE}" songs selected.`
-      : `⚠ ${obste}/${SUNDAY_TARGET} "${SUNDAY_TYPE}" songs selected — ${SUNDAY_TARGET - obste} more needed.`
+    comune >= SUNDAY_TARGET
+      ? `✓ ${comune}/${SUNDAY_TARGET} "${SUNDAY_TYPE}" songs selected.`
+      : `⚠ ${comune}/${SUNDAY_TARGET} "${SUNDAY_TYPE}" songs selected — ${SUNDAY_TARGET - comune} more needed.`
   );
   const warn = songs.filter((s) => flags(s, date).some((f) => f.startsWith("⚠")));
   if (warn.length) lines.push(`⚠ ${warn.length} selected song(s) are missing a base key or chords — fix them before Sunday.`);
@@ -375,7 +375,7 @@ const TOOLS = [
       type: "object",
       properties: {
         query: { type: "string", description: "Part of the song name. Empty lists every song of the type." },
-        type: { type: "string", description: "Only this song type, e.g. obste." },
+        type: { type: "string", description: "Only this song type, e.g. comune." },
         missing_only: { type: "boolean", description: "Only songs missing a base key or chords." },
         sacrifice_only: {
           type: "boolean",

@@ -148,7 +148,7 @@
     <a class="sp-brand text-decoration-none me-1" href="/" title="Acasă"><span class="sp-brand-mark">✝</span></a>
     <a class="btn btn-soft" id="versuriLink" href="/versuri/" title="Versuri">←<span class="d-none d-sm-inline"> Versuri</span></a>
     <select id="listPicker" class="form-select" onchange="switchService(this.value)" aria-label="Serviciul"></select>
-    <button class="btn btn-soft" onclick="window.print()" title="Print">🖨<span class="d-none d-md-inline"> Print</span></button>
+    <button class="btn btn-soft" id="printBtn" onclick="window.print()" title="Print">🖨<span class="d-none d-md-inline"> Print</span></button>
     <button class="btn btn-gold" id="editBtn" style="display:none" onclick="startEdit()">✏️<span class="d-none d-md-inline"> Edit</span></button>
     <div id="authArea"></div>
   </div>
@@ -267,8 +267,7 @@ async function doLogin() {
   try {
     me = await api("/api/login", { method: "POST", body: JSON.stringify({ username: $("loginUser").value, password: $("loginPass").value }) });
     $("loginError").textContent = "";
-    modal("loginModal").hide();
-    renderAuthArea();
+    location.reload();
   } catch (e) {
     $("loginError").textContent = e.message;
   }
@@ -276,8 +275,7 @@ async function doLogin() {
 
 async function doLogout() {
   await api("/api/logout", { method: "POST" });
-  me = { loggedIn: false };
-  renderAuthArea();
+  location.reload();
 }
 
 function todayIso() {
@@ -541,6 +539,15 @@ window.addEventListener("beforeunload", (e) => { if (draft) e.preventDefault(); 
 
 (async function init() {
   await refreshMe();
+  if (!me.loggedIn) {
+    // Programs and songs are for members.
+    ["listPicker", "programEmpty", "printBtn"].forEach((id) => ($(id).style.display = "none"));
+    $("programHero").innerHTML = `<div class="eyebrow">Programul serviciului</div><h1>🔒 Doar pentru membri</h1>
+      <div class="date">Autentifică-te ca să vezi programul și cântările.</div>
+      <div class="stats"><button class="btn btn-gold" data-bs-toggle="modal" data-bs-target="#loginModal">Autentificare</button></div>
+      <div class="cross" aria-hidden="true">✝</div>`;
+    return;
+  }
   await loadServices();
   const param = parseInt(new URLSearchParams(location.search).get("list") || "0", 10);
   currentService = services.some((s) => s.serviceId === param) ? param : defaultService();

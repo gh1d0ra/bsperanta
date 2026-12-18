@@ -466,6 +466,13 @@ async function handleApi(request, env, url) {
   const method = request.method;
   await ensureSongColumns(env);
 
+  // Songs are for members: every route needs a login except signing in and
+  // out, and the one published song shown on the church screen (raw pages).
+  const PUBLIC_ROUTES = ["/api/me", "/api/login", "/api/logout", "/api/published", "/api/published/song"];
+  if (!PUBLIC_ROUTES.includes(pathname) || (pathname.startsWith("/api/published") && method !== "GET")) {
+    if (!(await getSessionUser(request, env))) return json({ error: "Login required", loginRequired: true }, 401);
+  }
+
   if (pathname === "/api/services" || pathname.startsWith("/api/services/")) {
     return handleServicesApi(request, env, url);
   }
@@ -673,6 +680,14 @@ async function handleApi(request, env, url) {
   if (pathname === "/api/published" && method === "GET") {
     const row = await env.DB.prepare("SELECT songId FROM PUBLISHED_SONG WHERE id = 1").first();
     return json({ songId: row ? row.songId : null });
+  }
+
+  // The published song itself, with its chords, for the church screen.
+  if (pathname === "/api/published/song" && method === "GET") {
+    const row = await env.DB.prepare("SELECT songId FROM PUBLISHED_SONG WHERE id = 1").first();
+    if (!row || !row.songId) return json({ songId: null });
+    const songs = await fullSongs(env, "SELECT ?", [row.songId]);
+    return json(songs[0] ? { songId: row.songId, song: songs[0] } : { songId: null });
   }
 
   if (pathname === "/api/published" && method === "POST") {

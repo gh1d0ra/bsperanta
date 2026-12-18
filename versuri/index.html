@@ -100,6 +100,11 @@
   #chordsEditor hr { border: 0; border-top: 2px dashed var(--sp-border); opacity: 1; margin: 16px 0; }
   .modal .form-label { font-weight: 500; margin-bottom: 0.3rem; }
 
+  /* Shown instead of the songs when nobody is logged in */
+  .loginGate { max-width: 520px; margin: 3rem auto; text-align: center; padding: 2.5rem 2rem; height: auto; }
+  .loginGate .gateIcon { font-size: 2.5rem; margin-bottom: 0.5rem; }
+  .loginGate h2 { font-size: 1.6rem; margin-bottom: 0.5rem; }
+
   @media (max-width: 768px) {
     #songView { font-size: 18px; }
     .songCard { padding: 1rem 1.1rem; }
@@ -111,14 +116,14 @@
 <nav class="sp-navbar sticky-top" id="topBar">
   <div class="container-xl">
     <a class="sp-brand text-decoration-none me-1" href="/" title="Acasă"><span class="sp-brand-mark">✝</span></a>
-    <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#songsModal">☰ Cântări</button>
-    <div class="d-flex align-items-center">
+    <button class="btn btn-primary needsLogin" data-bs-toggle="modal" data-bs-target="#songsModal">☰ Cântări</button>
+    <div class="d-flex align-items-center needsLogin">
       <div class="btn-group" role="group" aria-label="Transpose">
         <button class="btn btn-soft" onclick="transpose(-1)" title="Down">♭</button>
         <button class="btn btn-soft" onclick="transpose(1)" title="Up">♯</button>
       </div>
     </div>
-    <div class="d-flex align-items-center">
+    <div class="d-flex align-items-center needsLogin">
       <div class="btn-group" role="group" aria-label="Font size">
         <button class="btn btn-soft" onclick="fontAdjust(-1)" title="Smaller">A−</button>
         <button class="btn btn-soft" onclick="fontAdjust(1)" title="Bigger">A+</button>
@@ -141,7 +146,13 @@
 </nav>
 
 <main class="container-xl py-3">
-  <div class="sp-card listCard">
+  <div class="sp-card loginGate" id="loginGate" style="display:none">
+    <div class="gateIcon">🔒</div>
+    <h2>Cântările sunt pentru membri</h2>
+    <p class="sp-muted">Autentifică-te ca să vezi versurile, acordurile și listele de cântări.</p>
+    <button class="btn btn-primary btn-lg" data-bs-toggle="modal" data-bs-target="#loginModal">Autentificare</button>
+  </div>
+  <div class="sp-card listCard needsLogin">
     <div class="listBar">
       <select id="listPicker" class="form-select" onchange="switchList(this.value)">
         <option value="0">Selected</option>
@@ -157,7 +168,7 @@
     <ul id="selectedList"></ul>
   </div>
   <div id="keyBar" class="keyBar" style="display:none"></div>
-  <div class="sp-card songCard">
+  <div class="sp-card songCard needsLogin">
     <div id="serviceNotes"></div>
     <div id="songView"></div>
   </div>
@@ -344,17 +355,33 @@ function renderAuthArea() {
   if (typeof serviceNotes !== "undefined") renderNotes();
 }
 
+// Songs need a login. The last answer from the server is kept on the device,
+// so a logged-in tablet still opens its saved songs when there is no internet.
 async function refreshMe() {
-  try { me = await api("/api/me"); } catch (e) { me = { loggedIn: false }; }
+  try {
+    me = await api("/api/me");
+    try { localStorage.setItem("versuriOffline:me", JSON.stringify(me)); } catch (e) {}
+  } catch (e) {
+    me = JSON.parse(localStorage.getItem("versuriOffline:me") || "null") || { loggedIn: false };
+  }
   renderAuthArea();
+}
+
+function showLoginGate() {
+  document.querySelectorAll(".needsLogin").forEach((el) => (el.style.display = "none"));
+  $("loginGate").style.display = "block";
+}
+
+function clearOfflineCopies() {
+  Object.keys(localStorage).filter((k) => k.startsWith("versuriOffline:")).forEach((k) => localStorage.removeItem(k));
 }
 
 async function doLogin() {
   try {
     me = await api("/api/login", { method: "POST", body: JSON.stringify({ username: $("loginUser").value, password: $("loginPass").value }) });
     $("loginError").textContent = "";
-    modal("loginModal").hide();
-    renderAuthArea();
+    try { localStorage.setItem("versuriOffline:me", JSON.stringify(me)); } catch (e) {}
+    location.reload();
   } catch (e) {
     $("loginError").textContent = e.message;
   }
@@ -362,8 +389,8 @@ async function doLogin() {
 
 async function doLogout() {
   await api("/api/logout", { method: "POST" });
-  me = { loggedIn: false };
-  renderAuthArea();
+  clearOfflineCopies();
+  location.href = "/versuri/";
 }
 
 async function loadSongs() {
@@ -1008,6 +1035,7 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("/versuri/sw.
 
 (async function init() {
   await refreshMe();
+  if (!me.loggedIn) { showLoginGate(); return; }
   await loadSongs();
   const params = new URLSearchParams(location.search);
   // A ?list= link wins; otherwise open today's service, or the next upcoming one.

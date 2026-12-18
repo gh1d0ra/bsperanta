@@ -65,9 +65,12 @@ async function poll() {
 }
 
 async function showSong(songId) {
-  const res = await fetch(`/api/songs/${songId}`);
+  // Songs need a login; the published one is served openly for this screen.
+  const res = await fetch("/api/published/song");
   if (!res.ok) return;
-  currentSong = await res.json();
+  const data = await res.json();
+  if (!data.song || data.songId !== songId) return;
+  currentSong = data.song;
   render();
 }
 

@@ -24,8 +24,8 @@
   .pHero {
     position: relative; overflow: hidden; color: #fff;
     background:
-      radial-gradient(700px 260px at 90% -20%, rgba(201, 162, 39, 0.45), transparent 60%),
-      radial-gradient(500px 220px at -10% 120%, rgba(143, 179, 232, 0.25), transparent 60%),
+      radial-gradient(55% 90% at 100% 0%, rgba(201, 162, 39, 0.38), transparent 70%),
+      radial-gradient(50% 80% at 0% 100%, rgba(143, 179, 232, 0.22), transparent 70%),
       linear-gradient(135deg, #16294a 0%, #1d3557 50%, #2b5285 100%);
     border-radius: 1.25rem; padding: clamp(1.75rem, 5vw, 2.75rem) clamp(1.5rem, 5vw, 2.75rem);
     box-shadow: 0 10px 40px rgba(16, 24, 40, 0.18); margin-bottom: 2rem;
@@ -41,6 +41,12 @@
     backdrop-filter: blur(6px);
   }
   .pHero .cross { position: absolute; right: clamp(1rem, 4vw, 2.5rem); bottom: -1.5rem; font-size: 9rem; line-height: 1; color: rgba(255,255,255,0.06); pointer-events: none; }
+  .pHero > :not(.cross) { position: relative; z-index: 1; }
+  @media (max-width: 576px) {
+    .pHero { border-radius: 1rem; padding: 1.4rem 1.25rem; margin-bottom: 1.25rem; }
+    .pHero .cross { font-size: 5.5rem; top: 0.5rem; bottom: auto; right: 1rem; }
+    .pHero .stats { margin-top: 0.9rem; }
+  }
 
   /* Timeline */
   #program, #program .tl { list-style: none; margin: 0; padding: 0; position: relative; }
@@ -331,9 +337,15 @@ function serviceLabel(s) {
   return label;
 }
 
-function longDate(iso) {
+// The date in words; without the weekday when the service is already named
+// after it (e.g. "Duminică"), so it is not said twice.
+function longDate(iso, name = "") {
   const d = new Date(`${iso}T12:00:00`);
-  const t = d.toLocaleDateString("ro-RO", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  const weekday = d.toLocaleDateString("ro-RO", { weekday: "long" });
+  const sameDay = weekday.toLowerCase() === String(name).trim().toLowerCase();
+  const opts = { day: "numeric", month: "long", year: "numeric" };
+  if (!sameDay) opts.weekday = "long";
+  const t = d.toLocaleDateString("ro-RO", opts);
   return t.charAt(0).toUpperCase() + t.slice(1);
 }
 
@@ -418,7 +430,7 @@ function render() {
   $("programHero").innerHTML = s
     ? `<div class="eyebrow">Programul serviciului</div>
        <h1>${escapeHtml(s.serviceName || "Program")}</h1>
-       <div class="date">${escapeHtml(longDate(s.serviceDate))}</div>
+       <div class="date">${escapeHtml(longDate(s.serviceDate, s.serviceName))}</div>
        ${list.length ? `<div class="stats"><span class="stat">🎵 ${nSongs} cântări</span><span class="stat">✦ ${nMoments} momente</span>${draft ? `<span class="stat">✏️ editare</span>` : ""}</div>` : ""}
        <div class="cross" aria-hidden="true">✝</div>`
     : `<div class="eyebrow">Programul serviciului</div><h1>Program</h1><div class="cross" aria-hidden="true">✝</div>`;

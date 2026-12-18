@@ -140,6 +140,8 @@
         <li><button class="dropdown-item" id="publishBtn" onclick="publishSong()">📺 Publish</button></li>
         <li><hr class="dropdown-divider"></li>
         <li><button class="dropdown-item" onclick="openNewSongModal()">➕ New Song</button></li>
+        <li><hr class="dropdown-divider"></li>
+        <li><button class="dropdown-item" onclick="openShareModal()">🔗 Share with a guest</button></li>
       </ul>
     </div>
     <div id="authArea"></div>
@@ -229,6 +231,39 @@
       <div id="noteError" class="text-danger mt-2"></div>
     </div>
     <div class="modal-footer"><button class="btn btn-primary" onclick="saveNote()">Save</button></div>
+  </div></div>
+</div>
+
+<!-- Guest share link: the open list or the open song -->
+<div class="modal fade" id="shareModal" tabindex="-1">
+  <div class="modal-dialog"><div class="modal-content">
+    <div class="modal-header"><h5 class="modal-title">Link pentru invitați</h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+    <div class="modal-body">
+      <p class="text-muted small">Oricine deschide linkul poate citi cântările (doar citire), fără parolă, până expiră.</p>
+      <label class="form-label">Ce deschide linkul</label>
+      <div class="form-check mb-1">
+        <input class="form-check-input" type="radio" name="shareWhat" id="shareWhatList" value="list" checked>
+        <label class="form-check-label" for="shareWhatList" id="shareWhatListLabel">Lista</label>
+      </div>
+      <div class="form-check mb-3">
+        <input class="form-check-input" type="radio" name="shareWhat" id="shareWhatSong" value="song">
+        <label class="form-check-label" for="shareWhatSong" id="shareWhatSongLabel">Cântarea</label>
+      </div>
+      <div class="row g-2 mb-3">
+        <div class="col-7"><label class="form-label" for="shareLabel">Pentru cine (opțional)</label><input class="form-control" id="shareLabel" maxlength="100" placeholder="ex. corul invitat"></div>
+        <div class="col-5"><label class="form-label" for="shareDays">Zile</label><input class="form-control" id="shareDays" type="number" min="1" max="30" value="7"></div>
+      </div>
+      <button class="btn btn-primary w-100 mb-3" id="shareCreateBtn" onclick="createShareLink()">Creează linkul</button>
+      <div id="shareResult" style="display:none">
+        <label class="form-label" for="shareUrl">Link</label>
+        <div class="input-group mb-2">
+          <input class="form-control" id="shareUrl" readonly onclick="this.select()">
+          <button class="btn btn-gold" onclick="copyShareUrl()" id="shareCopyBtn">Copy</button>
+        </div>
+        <div class="small text-muted" id="shareExpires"></div>
+      </div>
+      <div id="shareError" class="text-danger mt-2"></div>
+    </div>
   </div></div>
 </div>
 
@@ -1043,16 +1078,56 @@ async function saveChords() {
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/versuri/sw.js").catch(() => {});
 
+// ---- Guest share link (admins): the open list, or the open song ----
+function openShareModal() {
+  $("shareWhatListLabel").textContent = `Lista: ${currentListName()}`;
+  const song = currentSong && currentSong.songName;
+  $("shareWhatSongLabel").textContent = song ? `Cântarea: ${song}` : "Cântarea (deschide întâi o cântare)";
+  $("shareWhatSong").disabled = !song;
+  if (!song) $("shareWhatList").checked = true;
+  $("shareResult").style.display = "none";
+  $("shareError").textContent = "";
+  $("shareCreateBtn").disabled = false;
+  modal("shareModal").show();
+}
+
+async function createShareLink() {
+  $("shareError").textContent = "";
+  $("shareCreateBtn").disabled = true;
+  try {
+    const res = await api("/api/share-links", {
+      method: "POST",
+      body: JSON.stringify({ days: parseInt($("shareDays").value, 10), label: $("shareLabel").value.trim() }),
+    });
+    const params = new URLSearchParams({ list: String(currentList) });
+    if ($("shareWhatSong").checked && currentSong) params.set("song", String(currentSong.songId));
+    params.set(res.param, res.key);
+    $("shareUrl").value = `${location.origin}/versuri/?${params}`;
+    $("shareExpires").textContent = `Expiră: ${new Date(res.expiresAt * 1000).toLocaleString("ro-RO", { dateStyle: "medium", timeStyle: "short" })}. Linkul se vede doar acum — copiază-l.`;
+    $("shareResult").style.display = "block";
+  } catch (e) {
+    $("shareError").textContent = e.message;
+    $("shareCreateBtn").disabled = false;
+  }
+}
+
+async function copyShareUrl() {
+  try { await navigator.clipboard.writeText($("shareUrl").value); } catch (e) { $("shareUrl").select(); document.execCommand("copy"); }
+  $("shareCopyBtn").textContent = "Copied ✓";
+  setTimeout(() => ($("shareCopyBtn").textContent = "Copy"), 1500);
+}
+
 (async function init() {
   if (window.shareLinkReady) await window.shareLinkReady; // opened from a guest link
   await refreshMe();
   if (!canRead()) { showLoginGate(); return; }
   await loadSongs();
   const params = new URLSearchParams(location.search);
-  // A ?list= link wins; otherwise open today's service, or the next upcoming one.
+  // A ?list= link wins (?list=0 is Selected); otherwise open today's service,
+  // or the next upcoming one.
   currentList = parseInt(params.get("list") || "0", 10) || 0;
   await loadServices();
-  if (!currentList) currentList = defaultList();
+  if (!currentList && !params.has("list")) currentList = defaultList();
   renderListControls();
   await loadSelected();
   const songParam = params.get("song");

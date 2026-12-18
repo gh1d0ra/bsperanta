@@ -42,12 +42,24 @@
   .pHero .cross { position: absolute; right: clamp(1rem, 4vw, 2.5rem); bottom: -1.5rem; font-size: 9rem; line-height: 1; color: rgba(255,255,255,0.06); pointer-events: none; }
 
   /* Timeline */
-  #program { list-style: none; margin: 0; padding: 0; position: relative; }
-  #program::before {
-    content: ""; position: absolute; left: 21px; top: 10px; bottom: 10px; width: 2px;
+  #program, #program .tl { list-style: none; margin: 0; padding: 0; position: relative; }
+  #program .tl::before {
+    content: ""; position: absolute; left: 21px; top: 22px; bottom: 22px; width: 2px;
     background: linear-gradient(var(--sp-border), color-mix(in srgb, var(--sp-gold) 50%, var(--sp-border)), var(--sp-border));
   }
   #program li { position: relative; display: flex; align-items: center; gap: 1rem; padding: 0.35rem 0; }
+
+  /* Sections: the parts of the service between the sermons */
+  #program li.section {
+    display: block; padding: 0.85rem 1rem; margin: 0.25rem 0;
+    border: 1px solid var(--sp-border); border-radius: 1.25rem;
+    background: color-mix(in srgb, var(--sp-navy) 3%, var(--sp-bg));
+  }
+  #program > li:not(.section) { padding-left: 1rem; }
+  #program li.divider { padding-top: 1.1rem; padding-bottom: 1.1rem; }
+  #program li.moment.divider .dot { background: var(--sp-gold); box-shadow: none; font-size: 1.2rem; }
+  #program li.moment.divider .title { font-size: 1.4rem; }
+  #program li.divider + li.divider { padding-top: 0; }
   #program .dot {
     flex: none; position: relative; z-index: 1; width: 44px; height: 44px; border-radius: 50%;
     display: grid; place-items: center; font-size: 1.1rem;
@@ -114,7 +126,9 @@
   #songPickList button { text-align: left; }
 
   @media (max-width: 576px) {
-    #program::before { left: 17px; }
+    #program .tl::before { left: 17px; top: 18px; bottom: 18px; }
+    #program li.section { padding: 0.6rem 0.6rem; }
+    #program > li:not(.section) { padding-left: 0.6rem; }
     #program .dot { width: 36px; height: 36px; font-size: 0.9rem; }
     #program li { gap: 0.6rem; }
     #program li.song .item { padding: 0.75rem 0.85rem; }
@@ -365,6 +379,11 @@ function noteHtml(note) {
   return `<span class="noteText">${escapeHtml(note)}</span>`;
 }
 
+// A sermon splits the program into sections.
+function isDivider(it) {
+  return it.kind === "moment" && /predic|sermon/i.test(`${it.title} ${it.note || ""}`);
+}
+
 function render() {
   const s = services.find((x) => x.serviceId === currentService);
   const list = draft || items;
@@ -381,7 +400,7 @@ function render() {
   const ol = $("program");
   ol.classList.toggle("editing", !!draft);
   let songNo = 0;
-  ol.innerHTML = list.map((it, i) => {
+  const itemHtml = (it, i) => {
     const tools = draft
       ? `<div class="tools">
            <button title="Sus" onclick="moveItem(${i}, -1)" ${i === 0 ? "disabled" : ""}>↑</button>
@@ -400,9 +419,24 @@ function render() {
       return `<li class="song"><span class="dot">${songNo}</span>
         <div class="item"><div class="body"><div class="title">${link}</div>${meta}</div>${key}${draft ? tools : `<span class="go" aria-hidden="true">→</span>`}</div></li>`;
     }
-    return `<li class="moment"><span class="dot" aria-hidden="true">${momentIcon(`${it.title} ${it.note || ""}`)}</span>
+    return `<li class="moment${isDivider(it) ? " divider" : ""}"><span class="dot" aria-hidden="true">${momentIcon(`${it.title} ${it.note || ""}`)}</span>
       <div class="item"><div class="body"><div class="title">${escapeHtml(it.title)}</div>${meta}</div>${tools}</div></li>`;
-  }).join("");
+  };
+  // Runs of items between sermons become boxed sections; a run of one item
+  // (e.g. the closing after the last sermon) stays unboxed.
+  const out = [];
+  let run = [];
+  const flush = () => {
+    if (run.length > 1) out.push(`<li class="section"><ol class="tl">${run.join("")}</ol></li>`);
+    else out.push(...run);
+    run = [];
+  };
+  list.forEach((it, i) => {
+    if (isDivider(it)) { flush(); out.push(itemHtml(it, i)); }
+    else run.push(itemHtml(it, i));
+  });
+  flush();
+  ol.innerHTML = out.join("");
 
   const empty = $("programEmpty");
   if (!currentService) {

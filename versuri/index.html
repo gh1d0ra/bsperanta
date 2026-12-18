@@ -148,9 +148,9 @@
 <main class="container-xl py-3">
   <div class="sp-card loginGate" id="loginGate" style="display:none">
     <div class="gateIcon">🔒</div>
-    <h2>Cântările sunt pentru membri</h2>
-    <p class="sp-muted">Autentifică-te ca să vezi versurile, acordurile și listele de cântări.</p>
-    <button class="btn btn-primary btn-lg" data-bs-toggle="modal" data-bs-target="#loginModal">Autentificare</button>
+    <h2 id="gateTitle">Cântările sunt pentru membri</h2>
+    <p class="sp-muted" id="gateText">Autentifică-te ca să vezi versurile, acordurile și listele de cântări.</p>
+    <button class="btn btn-primary btn-lg" id="gateBtn" data-bs-toggle="modal" data-bs-target="#loginModal">Autentificare</button>
   </div>
   <div class="sp-card listCard needsLogin">
     <div class="listBar">
@@ -367,9 +367,18 @@ async function refreshMe() {
   renderAuthArea();
 }
 
+// canRead is false for accounts that are not member, band, choir or admin;
+// a saved answer from before it existed counts as allowed.
+function canRead() { return me.loggedIn && me.canRead !== false; }
+
 function showLoginGate() {
-  document.querySelectorAll(".needsLogin").forEach((el) => (el.style.display = "none"));
+  document.querySelectorAll(".needsLogin").forEach((el) => el.classList.add("d-none")); // d-none beats Bootstrap d-flex
   $("loginGate").style.display = "block";
+  if (me.loggedIn) {
+    $("gateTitle").textContent = "Contul tău nu are acces la cântări";
+    $("gateText").textContent = "Cântările sunt pentru membri, formație, cor și invitați. Cere acces unui administrator sau intră cu alt cont.";
+    $("gateBtn").outerHTML = `<button class="btn btn-primary btn-lg" onclick="doLogout()">Log Out</button>`;
+  }
 }
 
 function clearOfflineCopies() {
@@ -1035,7 +1044,7 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("/versuri/sw.
 
 (async function init() {
   await refreshMe();
-  if (!me.loggedIn) { showLoginGate(); return; }
+  if (!canRead()) { showLoginGate(); return; }
   await loadSongs();
   const params = new URLSearchParams(location.search);
   // A ?list= link wins; otherwise open today's service, or the next upcoming one.

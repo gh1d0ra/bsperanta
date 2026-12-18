@@ -55,7 +55,7 @@ let sortState = { key: "songName", dir: 1 };
 
 async function loadSongs() {
   const res = await fetch("/api/songs?all=1");
-  if (res.status === 401) {
+  if (res.status === 401 || res.status === 403) {
     // Songs are for members: log in on the Versuri page first.
     document.querySelector("main").innerHTML =
       `<div class="sp-card text-center mx-auto my-5" style="max-width:520px;height:auto"><div style="font-size:2.5rem">🔒</div>

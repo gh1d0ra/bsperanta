@@ -166,6 +166,15 @@ function isAdmin(user) {
   return !!user && typeof user.permission === "string" && user.permission.includes("admin");
 }
 
+// Who may read the songs, lists and programs: accounts whose permission has
+// one of these words (e.g. "cart, youth member"), and admins.
+const READ_PERMISSIONS = ["member", "band", "choir", "guest", "admin"];
+function canReadSongs(user) {
+  if (!user || typeof user.permission !== "string") return false;
+  const words = user.permission.toLowerCase().split(/[\s,]+/);
+  return isAdmin(user) || READ_PERMISSIONS.some((w) => words.includes(w));
+}
+
 async function requireAdmin(request, env) {
   const user = await getSessionUser(request, env);
   if (!isAdmin(user)) return null;
@@ -470,7 +479,9 @@ async function handleApi(request, env, url) {
   // out, and the one published song shown on the church screen (raw pages).
   const PUBLIC_ROUTES = ["/api/me", "/api/login", "/api/logout", "/api/published", "/api/published/song"];
   if (!PUBLIC_ROUTES.includes(pathname) || (pathname.startsWith("/api/published") && method !== "GET")) {
-    if (!(await getSessionUser(request, env))) return json({ error: "Login required", loginRequired: true }, 401);
+    const user = await getSessionUser(request, env);
+    if (!user) return json({ error: "Login required", loginRequired: true }, 401);
+    if (!canReadSongs(user)) return json({ error: "This account has no access to the songs", noAccess: true }, 403);
   }
 
   if (pathname === "/api/services" || pathname.startsWith("/api/services/")) {
@@ -480,7 +491,7 @@ async function handleApi(request, env, url) {
   if (pathname === "/api/me" && method === "GET") {
     const user = await getSessionUser(request, env);
     if (!user) return json({ loggedIn: false });
-    return json({ loggedIn: true, username: user.name, title: user.title, permission: user.permission });
+    return json({ loggedIn: true, username: user.name, title: user.title, permission: user.permission, canRead: canReadSongs(user) });
   }
 
   if (pathname === "/api/login" && method === "POST") {
@@ -505,7 +516,7 @@ async function handleApi(request, env, url) {
       .bind(row.name, getRealIp(request))
       .run();
     return json(
-      { loggedIn: true, username: row.name, title: row.user_title, permission: row.permission },
+      { loggedIn: true, username: row.name, title: row.user_title, permission: row.permission, canRead: canReadSongs(payload) },
       200,
       {
         "Set-Cookie": `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL_SECONDS}`,

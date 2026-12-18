@@ -539,12 +539,15 @@ window.addEventListener("beforeunload", (e) => { if (draft) e.preventDefault(); 
 
 (async function init() {
   await refreshMe();
-  if (!me.loggedIn) {
-    // Programs and songs are for members.
+  if (!me.loggedIn || me.canRead === false) {
+    // Programs and songs are for members, the band and the choir.
     ["listPicker", "programEmpty", "printBtn"].forEach((id) => ($(id).style.display = "none"));
+    const noAccess = me.loggedIn;
     $("programHero").innerHTML = `<div class="eyebrow">Programul serviciului</div><h1>🔒 Doar pentru membri</h1>
-      <div class="date">Autentifică-te ca să vezi programul și cântările.</div>
-      <div class="stats"><button class="btn btn-gold" data-bs-toggle="modal" data-bs-target="#loginModal">Autentificare</button></div>
+      <div class="date">${noAccess ? "Contul tău nu are acces la program. Cere acces unui administrator." : "Autentifică-te ca să vezi programul și cântările."}</div>
+      <div class="stats">${noAccess
+        ? `<button class="btn btn-gold" onclick="doLogout()">Log Out</button>`
+        : `<button class="btn btn-gold" data-bs-toggle="modal" data-bs-target="#loginModal">Autentificare</button>`}</div>
       <div class="cross" aria-hidden="true">✝</div>`;
     return;
   }

@@ -7,8 +7,9 @@
 
 import { NOTE_KINDS, cleanNote, insertNote, serviceNotes } from "./notes.js";
 import { getProgram, cleanProgram, saveProgram } from "./program.js";
+import { SHARE_PARAM, SHARE_DEFAULT_DAYS, SHARE_MAX_DAYS, createShareLink, listShareLinks, revokeShareLink } from "./share.js";
 
-const SERVER_INFO = { name: "bsperanta-songs", version: "1.4.0" };
+const SERVER_INFO = { name: "bsperanta-songs", version: "1.5.0" };
 const SITE = "https://sperantanc.com";
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const TIMEZONE = "America/New_York";
@@ -767,6 +768,66 @@ const TOOLS = [
       await saveProgram(env, service.serviceId, clean);
       return "Program saved.\n\n" +
         programSummary(date, service, await getProgram(env, service.serviceId), await serviceSongs(env, service.serviceId));
+    },
+  },
+  {
+    name: "create_guest_link",
+    description:
+      `Make a guest share link: anyone who opens it is signed in as a read-only guest (songs, lyrics, chords, programs) until it expires, without a username or password. Returns links to the program page and the versuri page; the key is shown only once. Default ${SHARE_DEFAULT_DAYS} days, at most ${SHARE_MAX_DAYS}.`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        days: { type: "integer", minimum: 1, maximum: SHARE_MAX_DAYS, description: `How long it works. Default ${SHARE_DEFAULT_DAYS}.` },
+        label: { type: "string", description: "Optional: who it is for, e.g. visiting choir." },
+        date: { type: "string", description: "Optional: a service date (YYYY-MM-DD) whose program the link opens." },
+      },
+    },
+    async run(env, { days, label, date }) {
+      let list = "";
+      if (date) {
+        const service = await findService(env, checkDate(date));
+        if (!service) throw new ToolError(`There is no service on ${date}.`);
+        list = `list=${service.serviceId}&`;
+      }
+      let link;
+      try {
+        link = await createShareLink(env, { days: days ?? SHARE_DEFAULT_DAYS, label, createdBy: "mcp" });
+      } catch (e) {
+        throw new ToolError(e.message);
+      }
+      const until = new Date(link.expiresAt * 1000).toLocaleString("en-US", { timeZone: TIMEZONE, dateStyle: "medium", timeStyle: "short" });
+      return [
+        `Guest link #${link.linkId}${label ? ` (${label})` : ""}, works until ${until} (${TIMEZONE}).`,
+        `Program: ${SITE}/program/?${list}${SHARE_PARAM}=${link.key}`,
+        `Songs:   ${SITE}/versuri/?${list}${SHARE_PARAM}=${link.key}`,
+        "Anyone with the link can read the songs until then. Revoke it early with revoke_guest_link.",
+      ].join("\n");
+    },
+  },
+  {
+    name: "list_guest_links",
+    description: "List the guest share links (newest first) with who they are for, when they expire, and whether they still work. Keys are not shown.",
+    inputSchema: { type: "object", properties: {} },
+    annotations: { readOnlyHint: true },
+    async run(env) {
+      const links = await listShareLinks(env);
+      if (!links.length) return "No guest links.";
+      return links
+        .map((l) => {
+          const until = new Date(l.expiresAt * 1000).toLocaleString("en-US", { timeZone: TIMEZONE, dateStyle: "medium", timeStyle: "short" });
+          const state = l.revoked ? "revoked" : l.live ? `works until ${until}` : `expired ${until}`;
+          return `- #${l.linkId}${l.label ? ` "${l.label}"` : ""}: ${state} (made by ${l.createdBy || "?"} on ${l.createdAt.slice(0, 10)})`;
+        })
+        .join("\n");
+    },
+  },
+  {
+    name: "revoke_guest_link",
+    description: "Stop a guest share link now. Anyone signed in through it is signed out on their next page load.",
+    inputSchema: { type: "object", properties: { link_id: { type: "integer", description: "The link's #number from list_guest_links." } }, required: ["link_id"] },
+    annotations: { destructiveHint: true },
+    async run(env, { link_id }) {
+      return (await revokeShareLink(env, link_id)) ? `Guest link #${link_id} revoked.` : `No guest link #${link_id}.`;
     },
   },
 ];

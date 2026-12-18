@@ -1,6 +1,9 @@
 import { handleMcp } from "./mcp.js";
 import { NOTE_KINDS, cleanNote, insertNote, serviceNotes } from "./notes.js";
 import { programTableSql, getProgram, cleanProgram, saveProgram } from "./program.js";
+import {
+  SHARE_PARAM, createShareLink, findShareLink, shareLinkIsLive, listShareLinks, revokeShareLink, shareSessionPayload,
+} from "./share.js";
 
 const SESSION_COOKIE = "session";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
@@ -159,7 +162,28 @@ function getCookie(request, name) {
 async function getSessionUser(request, env) {
   const token = getCookie(request, SESSION_COOKIE);
   if (!token) return null;
-  return await verifySession(token, env.SESSION_SECRET);
+  const user = await verifySession(token, env.SESSION_SECRET);
+  // A session opened by a share link ends when the link is revoked.
+  if (user && user.shareLinkId && !(await shareLinkIsLive(env, user.shareLinkId))) return null;
+  return user;
+}
+
+function sessionCookie(token, maxAge) {
+  return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${Math.max(0, Math.floor(maxAge))}`;
+}
+
+// POST /api/share/open {key}: a page opened with ?apikey=<key> sends the key
+// here (assets/share-link.js); a valid key signs the visitor in as a guest
+// until the link expires. Pages are served without running the worker, so
+// this cannot happen on the page request itself.
+async function openShareLink(request, env) {
+  const { key } = await request.json().catch(() => ({}));
+  const link = await findShareLink(env, typeof key === "string" ? key : "");
+  if (!link) return json({ error: "This link has expired or was revoked." }, 400);
+  const payload = shareSessionPayload(link);
+  return json({ ok: true }, 200, {
+    "Set-Cookie": sessionCookie(await signSession(payload, env.SESSION_SECRET), payload.exp - Date.now() / 1000),
+  });
 }
 
 function isAdmin(user) {
@@ -479,7 +503,8 @@ async function handleApi(request, env, url) {
 
   // Songs are for members: every route needs a login except signing in and
   // out, and the one published song shown on the church screen (raw pages).
-  const PUBLIC_ROUTES = ["/api/me", "/api/login", "/api/logout", "/api/published", "/api/published/song"];
+  const PUBLIC_ROUTES = ["/api/me", "/api/login", "/api/logout", "/api/published", "/api/published/song", "/api/share/open"];
+  if (pathname === "/api/share/open" && method === "POST") return openShareLink(request, env);
   if (!PUBLIC_ROUTES.includes(pathname) || (pathname.startsWith("/api/published") && method !== "GET")) {
     const user = await getSessionUser(request, env);
     if (!user) return json({ error: "Login required", loginRequired: true }, 401);
@@ -521,7 +546,7 @@ async function handleApi(request, env, url) {
       { loggedIn: true, username: row.name, title: row.user_title, permission: row.permission, canRead: canReadSongs(payload) },
       200,
       {
-        "Set-Cookie": `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL_SECONDS}`,
+        "Set-Cookie": sessionCookie(token, SESSION_TTL_SECONDS),
       }
     );
   }
@@ -701,6 +726,28 @@ async function handleApi(request, env, url) {
     if (!row || !row.songId) return json({ songId: null });
     const songs = await fullSongs(env, "SELECT ?", [row.songId]);
     return json(songs[0] ? { songId: row.songId, song: songs[0] } : { songId: null });
+  }
+
+  // Guest share links (admins): GET lists them, POST {days, label} makes one
+  // (its key is shown only in this answer), DELETE /:id revokes one.
+  const shareMatch = pathname.match(/^\/api\/share-links(?:\/(\d+))?$/);
+  if (shareMatch) {
+    const admin = await requireAdmin(request, env);
+    if (!admin) return json({ error: "Unauthorized" }, 401);
+    if (!shareMatch[1] && method === "GET") return json(await listShareLinks(env));
+    if (!shareMatch[1] && method === "POST") {
+      const body = await request.json().catch(() => ({}));
+      try {
+        const link = await createShareLink(env, { days: body.days, label: body.label, createdBy: admin.name });
+        return json({ ok: true, ...link, param: SHARE_PARAM });
+      } catch (e) {
+        return json({ error: e.message }, 400);
+      }
+    }
+    if (shareMatch[1] && method === "DELETE") {
+      return json({ ok: await revokeShareLink(env, parseInt(shareMatch[1], 10)) });
+    }
+    return json({ error: "Not found" }, 404);
   }
 
   if (pathname === "/api/published" && method === "POST") {

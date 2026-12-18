@@ -6,6 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#1d3557">
 <script src="/assets/theme.js"></script>
+<script src="/assets/share-link.js"></script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
 <link rel="stylesheet" href="/assets/site.css">
 <style>
@@ -164,6 +165,7 @@
     <select id="listPicker" class="form-select" onchange="switchService(this.value)" aria-label="Serviciul"></select>
     <button class="btn btn-soft" id="printBtn" onclick="window.print()" title="Print">🖨<span class="d-none d-md-inline"> Print</span></button>
     <button class="btn btn-gold" id="editBtn" style="display:none" onclick="startEdit()">✏️<span class="d-none d-md-inline"> Edit</span></button>
+    <button class="btn btn-soft" id="shareBtn" style="display:none" onclick="openShareModal()" title="Link pentru invitați">🔗<span class="d-none d-md-inline"> Share</span></button>
     <div id="authArea"></div>
   </div>
 </nav>
@@ -219,6 +221,30 @@
       <input class="form-control mb-2" id="songSearch" placeholder="Caută..." oninput="renderSongPicker()">
       <input class="form-control mb-3" id="songNote" maxlength="500" placeholder="Notă (opțional), ex. Grup, Flaut">
       <div class="list-group" id="songPickList"></div>
+    </div>
+  </div></div>
+</div>
+
+<!-- Guest share link -->
+<div class="modal fade" id="shareModal" tabindex="-1">
+  <div class="modal-dialog"><div class="modal-content">
+    <div class="modal-header"><h5 class="modal-title">Link pentru invitați</h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+    <div class="modal-body">
+      <p class="text-muted small">Oricine deschide linkul vede programul și cântările (doar citire), fără parolă, până expiră.</p>
+      <div class="row g-2 mb-3">
+        <div class="col-7"><label class="form-label" for="shareLabel">Pentru cine (opțional)</label><input class="form-control" id="shareLabel" maxlength="100" placeholder="ex. corul invitat"></div>
+        <div class="col-5"><label class="form-label" for="shareDays">Zile</label><input class="form-control" id="shareDays" type="number" min="1" max="30" value="7"></div>
+      </div>
+      <button class="btn btn-primary w-100 mb-3" id="shareCreateBtn" onclick="createShareLink()">Creează linkul</button>
+      <div id="shareResult" style="display:none">
+        <label class="form-label" for="shareUrl">Link</label>
+        <div class="input-group mb-2">
+          <input class="form-control" id="shareUrl" readonly onclick="this.select()">
+          <button class="btn btn-gold" onclick="copyShareUrl()" id="shareCopyBtn">Copy</button>
+        </div>
+        <div class="small text-muted" id="shareExpires"></div>
+      </div>
+      <div id="shareError" class="text-danger mt-2"></div>
     </div>
   </div></div>
 </div>
@@ -450,6 +476,7 @@ function render() {
 
   $("editBar").style.display = draft ? "flex" : "none";
   $("editBtn").style.display = isAdmin() && currentService && !draft ? "inline-block" : "none";
+  $("shareBtn").style.display = isAdmin() && currentService && !draft ? "inline-block" : "none";
 
   // Songs on the service's list that the program does not include.
   const inProgram = new Set(list.filter((it) => it.kind === "song").map((it) => it.songId));
@@ -569,9 +596,41 @@ async function saveProgram() {
   }
 }
 
+// ---- Guest share link (admins) ----
+function openShareModal() {
+  $("shareResult").style.display = "none";
+  $("shareError").textContent = "";
+  $("shareCreateBtn").disabled = false;
+  modal("shareModal").show();
+}
+
+async function createShareLink() {
+  $("shareError").textContent = "";
+  $("shareCreateBtn").disabled = true;
+  try {
+    const res = await api("/api/share-links", {
+      method: "POST",
+      body: JSON.stringify({ days: parseInt($("shareDays").value, 10), label: $("shareLabel").value.trim() }),
+    });
+    $("shareUrl").value = `${location.origin}/program/?list=${currentService}&${res.param}=${res.key}`;
+    $("shareExpires").textContent = `Expiră: ${new Date(res.expiresAt * 1000).toLocaleString("ro-RO", { dateStyle: "medium", timeStyle: "short" })}. Linkul se vede doar acum — copiază-l.`;
+    $("shareResult").style.display = "block";
+  } catch (e) {
+    $("shareError").textContent = e.message;
+    $("shareCreateBtn").disabled = false;
+  }
+}
+
+async function copyShareUrl() {
+  try { await navigator.clipboard.writeText($("shareUrl").value); } catch (e) { $("shareUrl").select(); document.execCommand("copy"); }
+  $("shareCopyBtn").textContent = "Copied ✓";
+  setTimeout(() => ($("shareCopyBtn").textContent = "Copy"), 1500);
+}
+
 window.addEventListener("beforeunload", (e) => { if (draft) e.preventDefault(); });
 
 (async function init() {
+  if (window.shareLinkReady) await window.shareLinkReady; // opened from a guest link
   await refreshMe();
   if (!me.loggedIn || me.canRead === false) {
     // Programs and songs are for members, the band and the choir.

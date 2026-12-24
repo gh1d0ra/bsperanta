@@ -31,7 +31,7 @@
   .listMeta a { text-decoration: none; }
   #selectedEmpty { color: var(--sp-muted); font-style: italic; font-size: 0.95rem; }
   #selectedList { margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.5rem; }
-  #selectedList li { list-style: none; display: flex; align-items: center; gap: 2px; }
+  #selectedList li { list-style: none; display: flex; align-items: center; gap: 2px; position: relative; }
   #selectedList a {
     display: inline-block; padding: 0.45rem 1rem;
     background: var(--sp-surface); border: 1px solid var(--sp-border); border-radius: 999px;
@@ -41,7 +41,17 @@
   #selectedList a:hover { border-color: var(--sp-navy); color: var(--sp-navy); }
   #selectedList a.current { background: var(--sp-navy); border-color: var(--sp-navy); color: #fff; }
   [data-bs-theme="dark"] #selectedList a.current { color: #10141c; }
-  #selectedList li.dragging { opacity: 0.4; }
+  #selectedList li.dragging { opacity: 0.9; z-index: 2; pointer-events: none; }
+  /* Where the dragged song will land; drawn over the gap so nothing shifts. */
+  #selectedList li.dropBefore::before, #selectedList li.dropAfter::after {
+    content: ""; position: absolute; top: 0; bottom: 0; width: 4px; border-radius: 2px; background: var(--sp-gold);
+  }
+  #selectedList li.dropBefore::before { left: -6px; }
+  #selectedList li.dropAfter::after { right: -6px; }
+  /* One song per line (phones): the mark goes above or below instead. */
+  #selectedList li.dropStacked::before, #selectedList li.dropStacked::after { left: 0; right: 0; width: auto; height: 4px; }
+  #selectedList li.dropStacked::before { top: -6px; bottom: auto; }
+  #selectedList li.dropStacked::after { top: auto; bottom: -6px; }
   #selectedList .dragHandle { cursor: grab; color: var(--sp-muted); font-size: 20px; padding: 6px 6px; touch-action: none; user-select: none; }
   #selectedList .removeBtn {
     width: 32px; height: 32px; margin-left: 2px; border-radius: 50%;
@@ -507,8 +517,8 @@ function renderSongList() {
 }
 
 let selectedSongs = [];
-let dragEl = null;
-let dragStartX = 0, dragStartY = 0, dragMoved = false;
+// The song being dragged: { li, pointerId, startX, startY, moved, drop }, or null.
+let drag = null;
 
 // Which song list the panel shows: 0 = "Selected", otherwise a pre-planned service id.
 let currentList = 0;
@@ -787,6 +797,7 @@ async function reloadNotes() {
 }
 
 function renderSelected() {
+  endDrag(); // the items are about to be replaced
   const ul = $("selectedList");
   ul.innerHTML = "";
   $("exportSelectedBtn").style.display = selectedSongs.length ? "inline" : "none";
@@ -809,11 +820,9 @@ function renderSelected() {
     if (isAdmin) {
       const handleEl = li.querySelector(".dragHandle");
       handleEl.addEventListener("pointerdown", (e) => {
+        if (drag || e.button !== 0) return;
         e.preventDefault();
-        dragEl = li;
-        dragStartX = e.clientX;
-        dragStartY = e.clientY;
-        dragMoved = false;
+        drag = { li, pointerId: e.pointerId, startX: e.pageX, startY: e.pageY, moved: false, drop: null };
         li.classList.add("dragging");
         handleEl.setPointerCapture(e.pointerId);
       });
@@ -822,39 +831,79 @@ function renderSelected() {
   });
 }
 
-function closestSelectedLi(x, y) {
-  const els = [...document.querySelectorAll("#selectedList li:not(.dragging)")];
-  let closest = null, closestDist = Infinity;
-  for (const el of els) {
+// Where a song dropped at (x, y) would go: { el, before, stacked }. The list keeps its
+// layout during a drag (the dragged song only moves visually), so the answer
+// depends on the pointer alone and can't flip back and forth.
+function dropTarget(x, y) {
+  const items = [...document.querySelectorAll("#selectedList li[data-song-id]")].map((el) => {
     const box = el.getBoundingClientRect();
-    const dist = Math.hypot(x - (box.left + box.width / 2), y - (box.top + box.height / 2));
-    if (dist < closestDist) { closestDist = dist; closest = { el, box }; }
+    // The dragged song counts at its original place, not where it is drawn.
+    const shift = el === drag.li ? new DOMMatrix(getComputedStyle(el).transform) : { e: 0, f: 0 };
+    const top = box.top - shift.f, bottom = box.bottom - shift.f;
+    const left = box.left - shift.e;
+    return { el, top, bottom, right: left + box.width, midX: left + box.width / 2, distY: Math.max(top - y, y - bottom, 0) };
+  });
+  const nearest = items.reduce((a, b) => (b.distY < a.distY ? b : a));
+  const row = items.filter((i) => i.top < nearest.bottom && i.bottom > nearest.top);
+  // Alone on its line: above or below it, unless the pointer is past its end.
+  if (row.length === 1 && x <= nearest.right) {
+    return { el: nearest.el, before: y < (nearest.top + nearest.bottom) / 2, stacked: true };
   }
-  return closest;
+  const next = row.find((i) => x < i.midX);
+  return next ? { el: next.el, before: true } : { el: row[row.length - 1].el, before: false };
+}
+
+function clearDropMark() {
+  document.querySelectorAll("#selectedList .dropBefore, #selectedList .dropAfter")
+    .forEach((el) => el.classList.remove("dropBefore", "dropAfter", "dropStacked"));
+}
+
+function endDrag() {
+  if (!drag) return;
+  drag.li.classList.remove("dragging");
+  drag.li.style.transform = "";
+  clearDropMark();
+  drag = null;
 }
 
 document.addEventListener("pointermove", (e) => {
-  if (!dragEl) return;
-  if (!dragMoved && Math.hypot(e.clientX - dragStartX, e.clientY - dragStartY) > 8) dragMoved = true;
-  if (!dragMoved) return;
-  const target = closestSelectedLi(e.clientX, e.clientY);
-  if (!target) return;
-  const before = e.clientX < target.box.left + target.box.width / 2;
-  target.el.parentNode.insertBefore(dragEl, before ? target.el : target.el.nextSibling);
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  const dx = e.pageX - drag.startX, dy = e.pageY - drag.startY;
+  if (!drag.moved && Math.hypot(dx, dy) <= 8) return;
+  drag.moved = true;
+  drag.li.style.transform = `translate(${dx}px, ${dy}px)`;
+  const { el, before, stacked } = dropTarget(e.clientX, e.clientY);
+  clearDropMark();
+  drag.drop = null;
+  // Next to itself = stays where it is.
+  const neighbour = before ? el.previousElementSibling : el.nextElementSibling;
+  if (el === drag.li || neighbour === drag.li) return;
+  drag.drop = { el, before };
+  el.classList.add(before ? "dropBefore" : "dropAfter");
+  el.classList.toggle("dropStacked", !!stacked);
 });
 
-document.addEventListener("pointerup", async () => {
-  if (!dragEl) return;
-  const songId = parseInt(dragEl.dataset.songId, 10);
-  const moved = dragMoved;
-  dragEl.classList.remove("dragging");
-  dragEl = null;
+document.addEventListener("pointercancel", (e) => {
+  if (drag && e.pointerId === drag.pointerId) endDrag();
+});
 
-  if (!moved) return; // a tap on the handle does nothing; × removes
+document.addEventListener("pointerup", async (e) => {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  const { li, drop } = drag;
+  endDrag();
+  if (!drop) return; // a tap on the handle does nothing; × removes
 
-  const ids = [...document.querySelectorAll("#selectedList li")].map((li) => parseInt(li.dataset.songId, 10));
+  drop.el.parentNode.insertBefore(li, drop.before ? drop.el : drop.el.nextSibling);
+  const ids = [...document.querySelectorAll("#selectedList li[data-song-id]")].map((el) => parseInt(el.dataset.songId, 10));
   selectedSongs = ids.map((id) => selectedSongs.find((s) => s.songId === id));
-  await api(listUrl("/reorder"), { method: "PUT", body: JSON.stringify({ songIds: ids }) });
+  const list = currentList;
+  try {
+    await api(listUrl("/reorder"), { method: "PUT", body: JSON.stringify({ songIds: ids }) });
+    if (list === currentList) saveOfflineList();
+  } catch (err) {
+    alert(`Could not save the new order: ${err.message}`);
+    await loadSelected();
+  }
 });
 
 // Shows a song from songCache when it is there (no network call);

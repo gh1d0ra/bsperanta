@@ -973,7 +973,8 @@ const NOTE_ORDER = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
 const FLAT_TO_SHARP = { Ab:"G#", Bb:"A#", Db:"C#", Eb:"D#", Gb:"F#" };
 
 function transposeChord(token, up) {
-  let m = token.match(/^([A-G][#b]?)(m?)(7?)(?:\/([A-G][#b]?)(m?)(7?))?$/);
+  // Root, any chord quality (m, 7, sus4, maj7, add9, ...), then an optional bass note.
+  const m = token.match(/^([A-G][#b]?)((?:maj|min|dim|aug|sus|add|[mM]|[\d#b+()-])*)(?:\/([A-G][#b]?)((?:maj|min|dim|aug|sus|add|[mM]|[\d#b+()-])*))?$/);
   if (!m) return token;
   function shift(note) {
     note = FLAT_TO_SHARP[note] || note;
@@ -982,8 +983,8 @@ function transposeChord(token, up) {
     idx = (idx + (up ? 1 : -1) + 12) % 12;
     return NOTE_ORDER[idx];
   }
-  let result = shift(m[1]) + m[2] + m[3];
-  if (m[4]) result += "/" + shift(m[4]) + m[5] + m[6];
+  let result = shift(m[1]) + m[2];
+  if (m[3]) result += "/" + shift(m[3]) + m[4];
   return result;
 }
 

@@ -9,7 +9,7 @@ import { NOTE_KINDS, cleanNote, insertNote, serviceNotes } from "./notes.js";
 import { getProgram, cleanProgram, saveProgram, cleanNotice, NOTICE_MAX } from "./program.js";
 import { SHARE_PARAM, SHARE_DEFAULT_DAYS, SHARE_MAX_DAYS, createShareLink, listShareLinks, revokeShareLink } from "./share.js";
 
-const SERVER_INFO = { name: "bsperanta-songs", version: "1.6.0" };
+const SERVER_INFO = { name: "bsperanta-songs", version: "1.7.0" };
 const SITE = "https://sperantanc.com";
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const TIMEZONE = "America/New_York";
@@ -135,6 +135,23 @@ function cleanLyrics(text) {
     .map((l) => l.replace(/\s+$/, ""))
     .join("\n")
     .replace(/^\n+|\n+$/g, "");
+}
+
+// A title reduced to its letters and digits, so "Un înger din cer" and
+// "un inger din cer!" count as the same song.
+function titleKey(name) {
+  return String(name)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function checkKey(key) {
+  key = typeof key === "string" ? key.trim() : "";
+  if (key && !/^[A-G][#b]?m?$/.test(key)) throw new ToolError(`"${key}" is not a key; use e.g. C, Em, F#, Bbm.`);
+  return key;
 }
 
 // Lines per stanza, counted the way the site keys chords (every blank line
@@ -550,12 +567,47 @@ const TOOLS = [
       required: ["song_id", "key"],
     },
     async run(env, { song_id, key }) {
-      key = typeof key === "string" ? key.trim() : "";
-      if (key && !/^[A-G][#b]?m?$/.test(key)) throw new ToolError(`"${key}" is not a key; use e.g. C, Em, F#, Bbm.`);
+      key = checkKey(key);
       const song = await getSong(env, song_id);
       await env.DB.prepare("UPDATE SONGS SET baseKey = ? WHERE songId = ?").bind(key || null, song_id).run();
       const was = song.baseKey ? ` (was ${song.baseKey})` : "";
       return key ? `"${song.songName}" base key set to ${key}${was}.` : `"${song.songName}" base key cleared${was}.`;
+    },
+  },
+  {
+    name: "create_song",
+    description:
+      "Add a new song to the site with its title and full lyrics. Search first with search_songs: a title that matches an existing song (ignoring accents, case and punctuation) is refused. Stanzas are separated by a blank line. It does not add the song to a Sunday; use add_songs_to_sunday with the new id.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "The song's title." },
+        lyrics: { type: "string", description: "The whole song, stanzas separated by a blank line." },
+        type: { type: "string", description: "A song type already in use, e.g. comune (congregational), nastere (Christmas), paste (Easter), grup, other." },
+        key: { type: "string", description: "Optional base key: a note A–G, optionally # or b, optionally m for minor." },
+      },
+      required: ["name", "lyrics", "type"],
+    },
+    async run(env, { name, lyrics, type, key }) {
+      name = typeof name === "string" ? name.trim().replace(/\s+/g, " ") : "";
+      if (!titleKey(name)) throw new ToolError("name must not be empty.");
+      if (name.length > 200) throw new ToolError("name is longer than 200 characters.");
+      const text = cleanLyrics(lyrics);
+      if (!text) throw new ToolError("lyrics must not be empty.");
+      if (text.length > 20000) throw new ToolError("lyrics are longer than 20000 characters.");
+      key = checkKey(key);
+      type = typeof type === "string" ? type.trim() : "";
+      const { results } = await env.DB.prepare("SELECT songId, songName, songType FROM SONGS").all();
+      const types = [...new Set(results.map((s) => s.songType).filter(Boolean))].sort();
+      if (!types.includes(type)) throw new ToolError(`"${type}" is not a song type in use; use one of: ${types.join(", ")}.`);
+      const same = results.find((s) => titleKey(s.songName) === titleKey(name));
+      if (same) throw new ToolError(`There is already a song with this title: #${same.songId} ${same.songName}.`);
+      const row = await env.DB.prepare(
+        "INSERT INTO SONGS (songName, songContent, songType, baseKey, songIsActive, addDateTime) VALUES (?, ?, ?, ?, 1, CURRENT_TIMESTAMP) RETURNING songId"
+      )
+        .bind(name, text, type, key || null)
+        .first();
+      return `Created.\n${songLine(await getSong(env, row.songId))}`;
     },
   },
   {

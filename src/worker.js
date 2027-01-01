@@ -7,7 +7,10 @@ import {
 import { publishLive, liveState, openLiveSocket } from "./live.js";
 
 const SESSION_COOKIE = "session";
-const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // admins: 7 days, then they sign in again
+// Everyone else (the tablets): 30 days, started over when the site is opened.
+const READER_SESSION_TTL_SECONDS = 60 * 60 * 24 * 30;
+const RENEW_AFTER_SECONDS = 60 * 60 * 24; // at most one renewal a day
 
 function json(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
@@ -185,6 +188,43 @@ async function openShareLink(request, env) {
   return json({ ok: true }, 200, {
     "Set-Cookie": sessionCookie(await signSession(payload, env.SESSION_SECRET), payload.exp - Date.now() / 1000),
   });
+}
+
+function sessionTtl(user) {
+  return isAdmin(user) ? SESSION_TTL_SECONDS : READER_SESSION_TTL_SECONDS;
+}
+
+// Identifies the password a session was opened with, without revealing it:
+// changing the password stops the older sessions from being renewed.
+async function passwordMark(storedPassword) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(storedPassword));
+  return bufToHex(buf).slice(0, 16);
+}
+
+// The session of a users row: its payload and the cookie that carries it.
+async function accountSession(env, row) {
+  const ttl = sessionTtl(row);
+  const payload = {
+    name: row.name,
+    title: row.user_title,
+    permission: row.permission,
+    pw: await passwordMark(row.password),
+    exp: Math.floor(Date.now() / 1000) + ttl,
+  };
+  return { payload, cookie: sessionCookie(await signSession(payload, env.SESSION_SECRET), ttl) };
+}
+
+// Starts a reader's 30 days over, with the account as it is now. Null when
+// there is nothing to renew: admins, guest links (they end when the link does),
+// a session renewed today, or an account that was removed or has a new password.
+// Sessions from before `pw` existed are renewed once without that check.
+async function renewSession(env, user) {
+  if (isAdmin(user) || user.shareLinkId) return null;
+  if (user.exp - Date.now() / 1000 > READER_SESSION_TTL_SECONDS - RENEW_AFTER_SECONDS) return null;
+  const row = await env.DB.prepare("SELECT name, password, user_title, permission FROM users WHERE name = ?").bind(user.name).first();
+  if (!row || isAdmin(row)) return null;
+  if (user.pw && user.pw !== (await passwordMark(row.password))) return null;
+  return accountSession(env, row);
 }
 
 function isAdmin(user) {
@@ -537,7 +577,13 @@ async function handleApi(request, env, url) {
   if (pathname === "/api/me" && method === "GET") {
     const user = await getSessionUser(request, env);
     if (!user) return json({ loggedIn: false });
-    return json({ loggedIn: true, username: user.name, title: user.title, permission: user.permission, canRead: canReadSongs(user) });
+    const renewed = await renewSession(env, user);
+    const now = renewed ? renewed.payload : user;
+    return json(
+      { loggedIn: true, username: now.name, title: now.title, permission: now.permission, canRead: canReadSongs(now) },
+      200,
+      renewed ? { "Set-Cookie": renewed.cookie } : {}
+    );
   }
 
   if (pathname === "/api/login" && method === "POST") {
@@ -551,13 +597,7 @@ async function handleApi(request, env, url) {
     if (!row || !(await verifyPassword(row.password, password))) {
       return json({ error: "Numele sau Parola este incorecta!" }, 401);
     }
-    const payload = {
-      name: row.name,
-      title: row.user_title,
-      permission: row.permission,
-      exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS,
-    };
-    const token = await signSession(payload, env.SESSION_SECRET);
+    const { payload, cookie } = await accountSession(env, row);
     await env.DB.prepare("INSERT INTO history (user, ipaddress) VALUES (?, ?)")
       .bind(row.name, getRealIp(request))
       .run();
@@ -565,7 +605,7 @@ async function handleApi(request, env, url) {
       { loggedIn: true, username: row.name, title: row.user_title, permission: row.permission, canRead: canReadSongs(payload) },
       200,
       {
-        "Set-Cookie": sessionCookie(token, SESSION_TTL_SECONDS),
+        "Set-Cookie": cookie,
       }
     );
   }

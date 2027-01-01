@@ -35,7 +35,7 @@ const SACRIFICE_HINT_SQL = `(${SACRIFICE_WORDS.map(
 
 // ---------- dates (all YYYY-MM-DD in the church's timezone) ----------
 
-function today() {
+export function today() {
   return new Intl.DateTimeFormat("en-CA", { timeZone: TIMEZONE }).format(new Date());
 }
 
@@ -172,7 +172,7 @@ async function getSong(env, songId) {
 }
 
 async function findService(env, date) {
-  return env.DB.prepare("SELECT * FROM SERVICES WHERE serviceDate = ? ORDER BY serviceId LIMIT 1").bind(date).first();
+  return env.DB.prepare("SELECT * FROM SERVICES WHERE serviceDate = ? AND deletedAt IS NULL ORDER BY serviceId LIMIT 1").bind(date).first();
 }
 
 async function serviceSongs(env, serviceId) {
@@ -200,7 +200,7 @@ async function candidates(
        AND (? = 1 OR IFNULL(s.recommendDisabled, 0) = 0)
        AND (? = 1 OR s.snoozedUntil IS NULL OR s.snoozedUntil <= ?)
        AND s.songId NOT IN (SELECT ss.songId FROM SERVICE_SONGS ss JOIN SERVICES sv ON sv.serviceId = ss.serviceId
-                            WHERE sv.serviceDate >= ?)
+                            WHERE sv.serviceDate >= ? AND sv.deletedAt IS NULL)
        ${theme}
      ORDER BY ${sacrificeOnly ? `IFNULL(s.sacrificeTheme, 0) DESC, MIN(${SACRIFICE_HINT_SQL}, 2) DESC,` : ""} m.lastSang IS NULL, m.lastSang, s.songName
      LIMIT ?`
@@ -734,7 +734,7 @@ const TOOLS = [
       const { results } = await env.DB.prepare(
         `SELECT sv.serviceId, sv.serviceDate, sv.serviceName,
                 (SELECT COUNT(*) FROM SERVICE_SONGS ss WHERE ss.serviceId = sv.serviceId) AS songCount
-         FROM SERVICES sv WHERE sv.serviceDate >= ? ORDER BY sv.serviceDate, sv.serviceId`
+         FROM SERVICES sv WHERE sv.serviceDate >= ? AND sv.deletedAt IS NULL ORDER BY sv.serviceDate, sv.serviceId`
       )
         .bind(addDays(today(), -7))
         .all();

@@ -1,4 +1,4 @@
-import { handleMcp } from "./mcp.js";
+import { handleMcp, today } from "./mcp.js";
 import { NOTE_KINDS, cleanNote, insertNote, serviceNotes } from "./notes.js";
 import { programTableSql, getProgram, cleanProgram, saveProgram, cleanNotice, NOTICE_MAX } from "./program.js";
 import {
@@ -299,6 +299,11 @@ async function ensureServiceTables(env) {
   if (!cols.some((c) => c.name === "notice")) {
     await env.DB.prepare("ALTER TABLE SERVICES ADD COLUMN notice TEXT NOT NULL DEFAULT ''").run();
   }
+  // SERVICES.deletedAt: set when a service is deleted. The row, its songs, notes
+  // and program stay in the database; clear it to bring the service back.
+  if (!cols.some((c) => c.name === "deletedAt")) {
+    await env.DB.prepare("ALTER TABLE SERVICES ADD COLUMN deletedAt TEXT").run();
+  }
   serviceTablesReady = true;
 }
 
@@ -373,15 +378,17 @@ async function handleServicesApi(request, env, url) {
   await ensureServiceTables(env);
 
   if (pathname === "/api/services" && method === "GET") {
-    // Upcoming services plus the past week; ?all=1 for every service.
+    // Today's and upcoming services; ?all=1 adds the past ones. Never deleted ones.
     const all = url.searchParams.get("all") === "1";
     const { results } = await env.DB.prepare(
       `SELECT sv.serviceId, sv.serviceDate, sv.serviceName, sv.notice,
               (SELECT COUNT(*) FROM SERVICE_SONGS ss WHERE ss.serviceId = sv.serviceId) AS songCount
        FROM SERVICES sv
-       ${all ? "" : "WHERE sv.serviceDate >= date('now', '-7 days')"}
+       WHERE sv.deletedAt IS NULL AND sv.serviceDate >= ?
        ORDER BY sv.serviceDate, sv.serviceId`
-    ).all();
+    )
+      .bind(all ? "" : today())
+      .all();
     return json(results);
   }
 
@@ -409,17 +416,13 @@ async function handleServicesApi(request, env, url) {
   const sub = m[2];
   const songId = m[3] ? parseInt(m[3], 10) : null;
 
-  const service = await env.DB.prepare("SELECT * FROM SERVICES WHERE serviceId = ?").bind(serviceId).first();
+  const service = await env.DB.prepare("SELECT * FROM SERVICES WHERE serviceId = ? AND deletedAt IS NULL").bind(serviceId).first();
   if (!service) return json({ error: "Service not found" }, 404);
 
   if (!sub && method === "DELETE") {
     if (!(await requireAdmin(request, env))) return json({ error: "Unauthorized" }, 401);
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM SERVICE_NOTES WHERE serviceId = ?").bind(serviceId),
-      env.DB.prepare("DELETE FROM SERVICE_PROGRAM WHERE serviceId = ?").bind(serviceId),
-      env.DB.prepare("DELETE FROM SERVICE_SONGS WHERE serviceId = ?").bind(serviceId),
-      env.DB.prepare("DELETE FROM SERVICES WHERE serviceId = ?").bind(serviceId),
-    ]);
+    // Only marked as deleted: nothing is removed from the database.
+    await env.DB.prepare("UPDATE SERVICES SET deletedAt = CURRENT_TIMESTAMP WHERE serviceId = ?").bind(serviceId).run();
     return json({ ok: true });
   }
 
@@ -487,7 +490,7 @@ async function handleServicesApi(request, env, url) {
 // /api/services/:id/notes/:note PUT {reference, content}, DELETE
 async function handleServiceNotes(request, env, serviceId, noteId) {
   const method = request.method;
-  const service = await env.DB.prepare("SELECT serviceId FROM SERVICES WHERE serviceId = ?").bind(serviceId).first();
+  const service = await env.DB.prepare("SELECT serviceId FROM SERVICES WHERE serviceId = ? AND deletedAt IS NULL").bind(serviceId).first();
   if (!service) return json({ error: "Service not found" }, 404);
 
   if (!noteId && method === "GET") return json(await serviceNotes(env, serviceId));
@@ -531,7 +534,7 @@ async function handleServiceNotes(request, env, serviceId, noteId) {
 //                            PUT {items: [{kind: "song", songId, note} | {kind: "moment", title, note}]}
 //                            replaces the whole program (admin).
 async function handleServiceProgram(request, env, serviceId) {
-  const service = await env.DB.prepare("SELECT * FROM SERVICES WHERE serviceId = ?").bind(serviceId).first();
+  const service = await env.DB.prepare("SELECT * FROM SERVICES WHERE serviceId = ? AND deletedAt IS NULL").bind(serviceId).first();
   if (!service) return json({ error: "Service not found" }, 404);
   if (request.method === "GET") return json({ service, items: await getProgram(env, serviceId) });
   if (request.method !== "PUT") return json({ error: "Not found" }, 404);

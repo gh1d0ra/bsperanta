@@ -647,7 +647,7 @@ async function saveNewService() {
 
 async function deleteService() {
   if (!currentList) return;
-  if (!confirm(`Delete the service "${currentListName()}"? The songs themselves are not deleted.`)) return;
+  if (!confirm(`Delete the service "${currentListName()}"? It will be hidden, but its data is kept.`)) return;
   await api(`/api/services/${currentList}`, { method: "DELETE" });
   await loadServices();
   await switchList(0);

@@ -61,6 +61,24 @@
   }
   #selectedList .removeBtn:hover { color: #dc3545; border-color: #dc3545; background: color-mix(in srgb, #dc3545 8%, var(--sp-surface)); }
 
+  /* Live: following the song the admin publishes (assets/live.js) */
+  #liveBar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; margin-bottom: 0.75rem; }
+  #liveBar .form-check { min-height: 44px; display: flex; align-items: center; gap: 0.6rem; margin: 0; padding-left: 0; }
+  #liveBar .form-check-input { width: 3rem; height: 1.6rem; margin: 0; float: none; }
+  #liveBar .form-check-label { font-weight: 600; }
+  #liveStatus { font-size: 0.9rem; color: var(--sp-muted); }
+  #liveStatus.on { color: #2e7d32; }
+  #liveStatus.warn { color: #b45309; }
+  [data-bs-theme="dark"] #liveStatus.on { color: #7bc67f; }
+  [data-bs-theme="dark"] #liveStatus.warn { color: #f0b45a; }
+  #selectedList .liveDot { color: #e03131; margin-right: 0.35em; }
+  #liveToast {
+    position: fixed; left: 50%; bottom: 1.5rem; transform: translateX(-50%); z-index: 1100; max-width: 90vw;
+    padding: 0.8rem 1.3rem; border-radius: 999px; background: #1d3557; color: #fff; font-weight: 600;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.3); opacity: 0; pointer-events: none; transition: opacity 0.2s;
+  }
+  #liveToast.show { opacity: 1; }
+
   /* Key bar */
   .keyBar {
     display: flex; flex-wrap: wrap; align-items: center; gap: 1rem;
@@ -158,13 +176,13 @@
         <li><button class="dropdown-item" id="editChordsBtn" onclick="openEditChordsModal()">🎸 Edit Chords</button></li>
         <li><button class="dropdown-item" id="selectBtn" onclick="addSelected()">Add to Selected</button></li>
         <li><button class="dropdown-item" id="sangBtn" onclick="markSang()">✅ Mark Sung Today</button></li>
-        <li><button class="dropdown-item" id="publishBtn" onclick="publishSong()">📺 Publish</button></li>
         <li><hr class="dropdown-divider"></li>
         <li><button class="dropdown-item" onclick="openNewSongModal()">➕ New Song</button></li>
         <li><hr class="dropdown-divider"></li>
         <li><button class="dropdown-item" onclick="openShareModal()">🔗 Share with a guest</button></li>
       </ul>
     </div>
+    <button class="btn btn-primary adminOnly" id="publishBtn" style="display:none" onclick="publishSong()" title="Arată cântarea pe ecran și pe tabletele care urmăresc">📡 Publish <span id="followerCount"></span></button>
     <div id="authArea"></div>
   </div>
 </nav>
@@ -190,6 +208,14 @@
         <a href="/program/" id="programLink" style="display:none">📋 Program</a>
         <a href="/api/selected/export" id="exportSelectedBtn" style="display:none">⬇ Export for ProPresenter</a>
       </div>
+    </div>
+    <div id="liveBar">
+      <div class="form-check form-switch">
+        <input class="form-check-input" type="checkbox" role="switch" id="liveFollow" onchange="setLiveFollow(this.checked)">
+        <label class="form-check-label" for="liveFollow">Urmărește live</label>
+      </div>
+      <span id="liveStatus" role="status"></span>
+      <button class="btn btn-soft" id="liveBackBtn" style="display:none" onclick="openLiveSong()"></button>
     </div>
     <ul id="selectedList"></ul>
   </div>
@@ -382,6 +408,8 @@
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<div id="liveToast" role="status"></div>
+<script src="/assets/live.js"></script>
 <script>
 let me = { loggedIn: false };
 let allSongs = [];
@@ -817,7 +845,8 @@ function renderSelected() {
     const cur = currentSong && currentSong.songId === s.songId ? " class=\"current\"" : "";
     const nNotes = currentList ? notesFor(s.songId).length : 0;
     const dot = nNotes ? `<span class="notesDot" title="${nNotes} verset(e)/comentariu(i)">📖</span>` : "";
-    li.innerHTML = `${handle}<a href="#"${cur} onclick="loadSong(${s.songId});return false;">${s.songName}${dot}</a>${remove}`;
+    const live = isLiveSong(s.songId) ? `<span class="liveDot" title="Live">●</span>` : "";
+    li.innerHTML = `${handle}<a href="#"${cur} onclick="loadSong(${s.songId});return false;">${live}${s.songName}${dot}</a>${remove}`;
     if (isAdmin) {
       const handleEl = li.querySelector(".dragHandle");
       handleEl.addEventListener("pointerdown", (e) => {
@@ -939,6 +968,7 @@ function renderKeyBar() {
 }
 
 function renderSong() {
+  renderLive();
   renderKeyBar();
   renderSelected();
   renderNotes();
@@ -1034,8 +1064,21 @@ async function addSelected() {
 
 async function publishSong() {
   if (!currentSong) return;
-  await api("/api/published", { method: "POST", body: JSON.stringify({ songId: currentSong.songId }) });
-  alert(`Published "${currentSong.songName}"`);
+  const song = currentSong;
+  $("publishBtn").disabled = true;
+  try {
+    const res = await api("/api/published", {
+      method: "POST",
+      body: JSON.stringify({ songId: song.songId, listId: currentList, steps: transposeBy[song.songId] || 0 }),
+    });
+    liveToast(res.followers === null
+      ? `"${song.songName}" e pe ecran, dar nu a ajuns la tablete. Încearcă din nou.`
+      : `📡 "${song.songName}" → ${res.followers} ${res.followers === 1 ? "tabletă" : "tablete"}`);
+  } catch (e) {
+    liveToast(`Nu s-a publicat: ${e.message}`);
+  } finally {
+    $("publishBtn").disabled = false;
+  }
 }
 
 function openNewSongModal() {
@@ -1199,7 +1242,8 @@ async function copyShareUrl() {
   renderListControls();
   await loadSelected();
   const songParam = params.get("song");
-  if (songParam) loadSong(parseInt(songParam, 10));
+  if (songParam) await loadSong(parseInt(songParam, 10));
+  startLive();
 })();
 </script>
 </body>

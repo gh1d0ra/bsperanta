@@ -4,6 +4,7 @@ import { programTableSql, getProgram, cleanProgram, saveProgram, cleanNotice, NO
 import {
   SHARE_PARAM, createShareLink, findShareLink, shareLinkIsLive, listShareLinks, revokeShareLink, shareSessionPayload,
 } from "./share.js";
+import { publishLive, liveState, openLiveSocket } from "./live.js";
 
 const SESSION_COOKIE = "session";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
@@ -523,6 +524,12 @@ async function handleApi(request, env, url) {
     if (!canReadSongs(user)) return json({ error: "This account has no access to the songs", noAccess: true }, 403);
   }
 
+  // The live channel (src/live.js): tablets that follow the published song.
+  if (pathname === "/api/live/ws" && method === "GET") {
+    return openLiveSocket(request, env, { admin: isAdmin(await getSessionUser(request, env)) });
+  }
+  if (pathname === "/api/live" && method === "GET") return json(await liveState(env));
+
   if (pathname === "/api/services" || pathname.startsWith("/api/services/")) {
     return handleServicesApi(request, env, url);
   }
@@ -765,18 +772,38 @@ async function handleApi(request, env, url) {
   if (pathname === "/api/published" && method === "POST") {
     const admin = await requireAdmin(request, env);
     if (!admin) return json({ error: "Unauthorized" }, 401);
-    const { songId } = await request.json();
+    // {songId, listId, steps}: the song, the list it was opened from (0 is
+    // "Selected") and the semitones it is transposed by.
+    const body = await request.json();
+    const songId = parseInt(body.songId, 10);
+    const song = await env.DB.prepare("SELECT songId, songName FROM SONGS WHERE songId = ?").bind(songId || 0).first();
+    if (!song) return json({ error: "Song not found" }, 404);
     await env.DB.prepare(
       `INSERT INTO PUBLISHED_SONG (id, songId, updatedAt) VALUES (1, ?, CURRENT_TIMESTAMP)
        ON CONFLICT(id) DO UPDATE SET songId = excluded.songId, updatedAt = CURRENT_TIMESTAMP`
     )
       .bind(songId)
       .run();
-    return json({ ok: true });
+    // The church screen reads the table above; if the live channel fails, it
+    // still changes, and the admin is told the tablets did not.
+    try {
+      const followers = await publishLive(env, {
+        songId,
+        songName: song.songName,
+        listId: parseInt(body.listId, 10) || 0,
+        steps: Math.max(-6, Math.min(6, parseInt(body.steps, 10) || 0)),
+      });
+      return json({ ok: true, followers });
+    } catch (e) {
+      console.error("live publish failed", e);
+      return json({ ok: true, followers: null });
+    }
   }
 
   return json({ error: "Not found" }, 404);
 }
+
+export { LiveRoom } from "./live.js";
 
 export default {
   async fetch(request, env) {

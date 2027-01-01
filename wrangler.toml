@@ -10,3 +10,12 @@ binding = "ASSETS"
 binding = "DB"
 database_name = "bsperanta-versuri"
 database_id = "4e0db2b3-88f8-414d-89d8-cfd0f98201be"
+
+# The live channel to the tablets (src/live.js)
+[[durable_objects.bindings]]
+name = "LIVE"
+class_name = "LiveRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["LiveRoom"]

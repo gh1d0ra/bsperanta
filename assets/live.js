@@ -22,6 +22,7 @@
   let polledOk = false;
   let live = null;     // the last published song: {songId, songName, listId, steps, at, receivedAt, ageMs}
   let openedAt = 0;    // `at` of the last one opened here, so a repeat does not pull the page back
+  let scrolledByHand = false; // since the live song was opened
   let wakeLock = null;
 
   const el = (id) => document.getElementById(id);
@@ -114,20 +115,33 @@
     renderSelected();
   }
 
+  // Puts the base key at the top of the screen. At once, not smoothly: the list
+  // may still change the page's height while the song is opening.
+  function scrollToKey() {
+    const toKey = (gap) => window.scrollTo({ top: el("keyBar").getBoundingClientRect().top + window.scrollY - gap, behavior: "instant" });
+    toKey(8);
+    const menuBottom = el("topBar").getBoundingClientRect().bottom;
+    if (menuBottom > 0) toKey(menuBottom + 8); // the menu stays on screen: stop below it
+  }
+
   async function openLiveSong() {
     if (!live) return;
     const target = live;
+    scrolledByHand = false;
     openedAt = target.at;
     if (el("songsModal").classList.contains("show")) modal("songsModal").hide();
     transposeBy[target.songId] = target.steps || 0;
     await loadSong(target.songId); // from the saved copy when there is one, so it shows at once
     if (live !== target) return;
-    el("songView").closest(".songCard").scrollIntoView({ block: "start" });
+    scrollToKey();
     // The list it came from, for its verses and comments.
     if (target.listId !== currentList || !selectedSongs.some((s) => s.songId === target.songId)) {
       if (target.listId && !services.some((s) => s.serviceId === target.listId)) await loadServices();
       if (live !== target) return;
       if (!target.listId || services.some((s) => s.serviceId === target.listId)) await switchList(target.listId);
+      // The new list above may be longer or shorter: keep the key in place,
+      // unless someone has scrolled by hand meanwhile.
+      if (live === target && !scrolledByHand) scrollToKey();
     }
     // The saved copy may be older than the last edit.
     try {
@@ -186,6 +200,7 @@
     try { saved = localStorage.getItem(STORE) === "1"; } catch (e) {}
     el("liveFollow").checked = saved;
     setLiveFollow(saved);
+    for (const type of ["wheel", "touchmove"]) window.addEventListener(type, () => { scrolledByHand = true; }, { passive: true });
     window.addEventListener("online", reconnectNow);
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) return;
